@@ -58,6 +58,10 @@
     try {
       const response = await fetch(path, {
         credentials: "same-origin", mode: "same-origin", cache: "no-store",
+        // WebKit can send Origin: null on POST under the page's no-referrer
+        // policy. Keep the exact origin check and omit the page path and query.
+        ...(options.method === "POST"
+          ? {referrer: location.origin + "/", referrerPolicy: "same-origin"} : {}),
         redirect: "error", signal: controller.signal, ...options
       });
       return {response, data: await response.json()};

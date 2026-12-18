@@ -143,6 +143,17 @@ class JudgeScreenTests(unittest.TestCase):
         self.page.get_by_text("Audit unavailable", exact=True).wait_for()
         self.assertEqual(self.judges.active(), uid)
 
+    def test_start_keeps_origin_without_disclosing_the_landing_query(self):
+        self.integrated = True
+        self.page.goto(ORIGIN + "/?source=private")
+        with self.page.expect_response(ORIGIN + AUDITS) as sent:
+            self.start()
+        self.assertEqual(sent.value.status, 202)
+        headers = sent.value.request.all_headers()
+        self.assertEqual(headers["origin"], ORIGIN)
+        self.assertEqual(headers["referer"], ORIGIN + "/")
+        self.assertEqual(len(self.store.recent()), 1)
+
     def test_expired_session_then_open_a_partial_report(self):
         self.integrated = True
         self.context.clear_cookies()
