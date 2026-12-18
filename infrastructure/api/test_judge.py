@@ -129,9 +129,13 @@ class JudgeTest(unittest.TestCase):
             return offers
         if "offers" in data:
             self.assertEqual(len(data["offers"]), 1)
+            selected = data["offers"][0]["offer_id"]
             if "jobs" in data:
-                return {"prompts": prompts["prompts"][:6]}
-            return {"jobs": jobs["jobs"][:1]}
+                return {"prompts": [
+                    dict(p, language=data["company"]["language"])
+                    for p in prompts["prompts"] if p["offer_id"] == selected
+                ]}
+            return {"jobs": [j for j in jobs["jobs"] if j["offer_id"] == selected]}
         if "offer" in data:
             self.assertEqual(data["offer"]["aliases"], ["TeamHub"])
             return {
@@ -189,10 +193,21 @@ class JudgeTest(unittest.TestCase):
 
     def test_step_five_question_types_survive_the_judge_workflow(self):
         types = ("open_search", "ranking", "comparison", "constraint", "single_choice", "purchase")
+        self.multiple = True
+        uid = self.admit()
+        self.assertEqual(self.run_job(uid)["error_code"], "awaiting_offer")
+        self.submit.assert_not_called()
+        response = self.client.post(
+            f"{AUDITS}/{uid}/offer", json={"offer_id": "o2"},
+            headers={"Origin": ORIGIN}, base_url=ORIGIN,
+        )
+        self.assertEqual(response.status_code, 202)
         with patch("infrastructure.api.test_planning.TYPES", types):
-            uid = self.admit()
             row = self.run_job(uid)
         self.assertEqual(row["status"], "done", row.get("error_code"))
+        self.assertEqual(row["plan"]["offer"]["product"], "Venus")
+        self.assertEqual({q["job_id"] for q in row["plan"]["questions"]}, {"j2"})
+        self.assertEqual(row["report"]["coverage"]["ok"], 12)
         html = self.get(f"{AUDITS}/{uid}/report")
         self.assertEqual(html.status_code, 200)
         for kind in types:
