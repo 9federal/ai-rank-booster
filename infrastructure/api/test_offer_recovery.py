@@ -12,6 +12,30 @@ from .test_planning import outputs
 
 
 class StorefrontTest(unittest.TestCase):
+    def test_numbered_source_lines_survive_joined_markup_and_blank_lines(self):
+        source = "Rooms\n\nMeetingraum in 1010 Wien\nab25 €/ Stunde\nBook now"
+        payload = {"url": self.audit["url"], "page_text": source}
+        body = json.loads(
+            cloud_ai._request_body("Find products", payload, "offline-sentinel")
+        )
+        user = json.loads(body["messages"][1]["content"])
+        self.assertEqual(user["page_text"]["3"], "ab25 €/ Stunde")
+        spec = body["response_format"]["json_schema"]["schema"]
+        refs = spec["$defs"]["Product"]["properties"]["quotes"]["items"]
+        self.assertEqual(refs, {"type": "integer", "minimum": 1, "maximum": 4})
+        raw = deepcopy(self.catalog)
+        raw["offers"] = [dict(raw["offers"][0], quotes=[2, 3, 2])]
+        restored = cloud_ai._restore_quotes(payload, raw)
+        self.audit["page"]["text"] = source
+        data = planning.checkpoint(self.audit, "offers", restored)["extraction"]
+        self.assertEqual(
+            data["offers"][0]["quotes"], ["Meetingraum in 1010 Wien", "ab25 €/ Stunde"]
+        )
+        self.assertEqual(raw["offers"][0]["quotes"], [2, 3, 2])
+        for bad in (0, -1, 5, True, 1.0, "2", None):
+            with self.subTest(bad=bad), self.assertRaises(cloud_ai.AnalysisUnavailable):
+                cloud_ai._restore_quotes(payload, {"offers": [{"quotes": [2, bad]}]})
+
     def setUp(self):
         self.catalog = outputs()[0]
         self.audit = {

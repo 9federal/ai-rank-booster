@@ -20,7 +20,10 @@ PROMPT_INSTRUCTION = (
     + ", ".join(INTENTS)
     + ". Number prompts p1, p2 and so on across jobs. Write the question itself "
     "in company.language. Use generic categories and omit all supplier, product "
-    "and venue names, including spelling and spacing variants."
+    "and venue names, including spelling and spacing variants. For a local service "
+    "repeat the exact service city from company.geography in all six questions, "
+    "including comparison and purchase. Do not copy exact prices, headcounts or "
+    "street names from the offer. Use each type once per job."
 )
 
 

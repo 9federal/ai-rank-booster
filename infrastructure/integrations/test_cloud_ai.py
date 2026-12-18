@@ -166,12 +166,16 @@ class CloudAnalysisTest(unittest.TestCase):
             self.assertEqual(scenario["offer_id"], {"type": "string", "enum": ids})
 
     def test_six_prompts_schema_binds_both_ids(self):
+        from infrastructure.api.prompt_guard import INTENTS
+
         job = {"offer_id": "o5", "job_id": "j7"}
         payload = {"company": {"language": "de"}, "offers": [], "jobs": [job]}
         schema = self.schema_for(payload, "Prompts")
         prompts = schema["properties"]["prompts"]
         self.assertEqual((prompts["minItems"], prompts["maxItems"]), (6, 6))
         fields = schema["$defs"]["Prompt"]["properties"]
+        self.assertEqual(fields["type"]["enum"], list(INTENTS))
+        self.assertEqual(fields["prompt_id"]["enum"], [f"p{i}" for i in range(1, 7)])
         self.assertEqual(fields["language"], {"type": "string", "enum": ["de"]})
         self.assertEqual(set(schema["$defs"]["Prompt"]["required"]), set(fields))
         for key, value in job.items():

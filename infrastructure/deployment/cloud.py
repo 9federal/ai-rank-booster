@@ -132,6 +132,18 @@ def supervise(judges, closing_event):
                             }
                             else "unavailable"
                         )
+                        # Only fixed validation codes may leave a private checkpoint.
+                        detail = row.get("planning_error")
+                        if reason in {"awaiting_plan", "awaiting_jobs", "awaiting_prompts"} and detail in (
+                            "quote_mismatch", "missing_quotes", "missing_brand",
+                            "no_offers", "missing_language", "ambiguous_geography",
+                            "missing_geography", "invalid_source_refs", "no_jobs",
+                            "product_in_question", "brand_in_question", "domain_in_question",
+                            "question_geography_mismatch", "feature_combination_review",
+                            "invalid_prompt_types", "invalid_prompt_id", "duplicate_id",
+                            "invalid_stage_data",
+                        ):
+                            reason += "/" + detail
                         logging.getLogger(__name__).warning(
                             "Judge stopped at stage %s (%s)", row["stage"], reason
                         )

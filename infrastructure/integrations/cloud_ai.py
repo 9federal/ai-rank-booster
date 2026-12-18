@@ -64,16 +64,46 @@ def _zero(value):
     return type(value) in (float, int) and value == 0
 
 
+def _source_lines(payload):
+    if (
+        isinstance(payload, dict)
+        and set(payload) == {"url", "page_text"}
+        and isinstance(payload["page_text"], str)
+    ):
+        return [s for s in payload["page_text"].split("\n") if s.strip()]
+    return []
+
+
+def _restore_quotes(payload, result):
+    """Resolve provider line references before saving the ordinary stage 3 output."""
+    lines = _source_lines(payload)
+    if not lines or not isinstance(result.get("offers"), list):
+        return result
+    offers = []
+    for offer in result["offers"]:
+        refs = offer.get("quotes") if isinstance(offer, dict) else None
+        if not isinstance(refs, list) or not all(
+            type(i) is int and 1 <= i <= len(lines) for i in refs
+        ):
+            raise AnalysisUnavailable("invalid_analysis")
+        offers.append({**offer, "quotes": [lines[i - 1] for i in dict.fromkeys(refs)]})
+    return {**result, "offers": offers}
+
+
 def _format(payload):
     """Constrain the built-in stage schemas at the provider and validate again locally."""
     if not isinstance(payload, dict):
         return {"type": "json_object"}
     from infrastructure.api.planning import Extraction, Prompts, Tasks
 
-    if set(payload) == {"url", "page_text"}:
+    if lines := _source_lines(payload):
         schema = Extraction.model_json_schema()
         schema["properties"]["url"] = {"type": "string", "enum": [payload["url"]]}
-        schema["$defs"]["Product"]["properties"]["quotes"]["minItems"] = 1
+        schema["$defs"]["Product"]["properties"]["quotes"] = {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "integer", "minimum": 1, "maximum": len(lines)},
+        }
     elif set(payload) == {"company", "offers", "url"} and payload["offers"]:
         schema = Tasks.model_json_schema()
         fields = schema["$defs"]["Scenario"]["properties"]
@@ -81,10 +111,19 @@ def _format(payload):
             "type": "string",
             "enum": [o["offer_id"] for o in payload["offers"]],
         }
+        if len(payload["offers"]) == 1:
+            populated = [
+                k for k, v in payload["offers"][0].items() if v and k != "offer_id"
+            ]
+            if populated:
+                fields["source_refs"]["items"] = {"type": "string", "enum": populated}
+                fields["source_refs"]["minItems"] = 1
     elif set(payload) == {"company", "offers", "jobs"} and (
         len(payload["jobs"]) == 1
         or (len(payload["offers"]) == 1 and 2 <= len(payload["jobs"]) <= 3)
     ):
+        from infrastructure.api.prompt_guard import INTENTS
+
         schema = Prompts.model_json_schema()
         prompt = schema["$defs"]["Prompt"]
         fields = prompt["properties"]
@@ -97,7 +136,12 @@ def _format(payload):
                 "type": "string",
                 "enum": list(dict.fromkeys(job[key] for job in payload["jobs"])),
             }
-        count = 6 * len(payload["jobs"])
+        count = len(INTENTS) * len(payload["jobs"])
+        fields["type"] = {"type": "string", "enum": list(INTENTS)}
+        fields["prompt_id"] = {
+            "type": "string",
+            "enum": [f"p{i}" for i in range(1, count + 1)],
+        }
         schema["properties"]["prompts"].update(minItems=count, maxItems=count)
     elif set(payload) == {"offer", "answers"} and payload["answers"]:
         props = {
@@ -138,12 +182,19 @@ def _format(payload):
 def _request_body(task, payload, key):
     if not isinstance(task, str) or not task.strip():
         raise AnalysisUnavailable("invalid_analysis_input")
-    if isinstance(payload, dict) and set(payload) == {"url", "page_text"}:
+    message = payload
+    if lines := _source_lines(payload):
+        message = {**payload, "page_text": dict(enumerate(lines, 1))}
         task += (
-            "\nOn a storefront, inspect each product card separately. Use the exact "
-            "product name and copy short, verbatim lines into quotes. Keep separate "
-            "lines in separate array entries. Preserve punctuation and footnote numbers. "
-            "Skip navigation links and omit any claims that the quotes cannot support."
+            "\nTransport format for this request: page_text maps line numbers to original "
+            "text. In each quotes array return the integer line numbers supporting that "
+            "offer. The server copies those lines verbatim. Include evidence for every fact. "
+            "Ignore menus, footer links and cross-promotions. Focus on the actual page "
+            "heading and sales content. Keep rate variants together. Keep independent "
+            "product cards separate. For unnamed services use null for name and put "
+            "the generic service in category. List each service city once in geography, "
+            "without postal codes, street addresses or districts when a city is stated. "
+            "Include a line naming the city for each local service."
         )
     try:
         body = _encode(
@@ -151,7 +202,7 @@ def _request_body(task, payload, key):
                 "model": MODEL,
                 "messages": [
                     {"role": "system", "content": _SYSTEM + task},
-                    {"role": "user", "content": _encode(payload).decode()},
+                    {"role": "user", "content": _encode(message).decode()},
                 ],
                 "response_format": _format(payload),
                 "max_tokens": 8192
@@ -334,7 +385,7 @@ class Generator:
             self.check_allowance(required=1)
             response = self._request(body)
             if isinstance(response, dict):
-                return _result(response, self._key)
+                return _restore_quotes(payload, _result(response, self._key))
             if attempt == 0:
                 time.sleep(response)
         raise AnalysisUnavailable("analysis_rate_limited")
