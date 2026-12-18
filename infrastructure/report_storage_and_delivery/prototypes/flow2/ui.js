@@ -393,7 +393,7 @@ function navigate(id, scope=null) {
 }
 function showAnswers(title, rows, note='', action=false) {
   navigate('answers',{title,rows,note,action});
-  announce(title+' · '+amount(rows));
+  announce(title+' · '+amount(rows.length));
 }
 function inspect(group, provider='', key=state.metric) {
   const filter = view.attempts.filter(a => a.status==='ok' && group.ids.has(a.id) &&

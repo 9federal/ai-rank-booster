@@ -280,6 +280,7 @@ class JudgeScreenTests(unittest.TestCase):
         page.locator("nav [data-nav=overview]").click()
         page.locator(".ribbon").first.press("Enter")
         page.locator(".reader").wait_for()
+        self.assertRegex(page.locator("#live").inner_text(), r" · \d+ answers?$")
         page.get_by_role("link", name="€25 budget").click()
         page.locator(".finding b").wait_for()
         self.assertEqual(page.locator(".finding b").inner_text(), "4 of 4")
