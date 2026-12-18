@@ -22,6 +22,23 @@ TWO_JOBS = {"providers": PROVIDERS, "depth": 3, "repeats": 2}
 
 
 class PlanningBoundaryTest(unittest.TestCase):
+    def test_stage_five_language_is_checked_before_multi_offer_deduplication(self):
+        offers, jobs, prompts = outputs()
+        raw = offers | jobs | prompts
+        page = fetch(sample.URL)
+        expected = planning.combined_plan(raw, sample.URL, page)
+        for prompt in raw["prompts"]:
+            prompt["language"] = offers["company"]["language"]
+        self.assertEqual(planning.combined_plan(raw, sample.URL, page), expected)
+        for mismatch in ("unrelated", None):
+            raw["prompts"][-1]["language"] = mismatch
+            with self.assertRaisesRegex(ValueError, "language_mismatch"):
+                planning.combined_plan(raw, sample.URL, page)
+            with self.assertRaisesRegex(ValueError, "language_mismatch"):
+                planning.checkpoint(
+                    {"extraction": offers, "jtbd": jobs}, "prompts", prompts
+                )
+
     def test_normalize_before_counting_without_rewriting_provider_input(self):
         questions = [{"id": f"q{i}", "text": text} for i, text in enumerate(QUESTIONS)]
         questions.extend(

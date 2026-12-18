@@ -34,6 +34,8 @@ The [team bridge](../api/team.py) loads the three planning instructions. If the 
 
 A database transaction binds the owner and idempotency key before the worker can claim a job. Startup takes a PostgreSQL advisory lock. Results and known receipts survive restarts. Survey submissions are never retried. The model adapter may retry one explicitly rejected HTTP 429 after a delay and a new quota check. An interrupted submission with no saved receipt stops for reconciliation. Never resend a batch based solely on a timeout. Compare the receipt and credit ledger in the provider dashboard first. The model adapter checks daily capacity and zero-price routing. A changed price, exhausted account or failed analysis can leave a partial or stopped audit. The standalone demo remains available if upstream providers fail.
 
+During a slow batch the worker checks for finished items every third poll. It saves results only after validating their receipt, item ID, provider and question. A pending item stays pending. If a valid receipt is still pending after 120 polls and at least one usable answer exists, the worker marks the unreturned slots with the local error `collection_timeout` and produces a partial report. It retains the submitted receipt, never classifies the missing attempts as answers, and never resends them. A failed final receipt read pauses collection for reconciliation.
+
 ## Operations
 
 Use a private HTTPS client with the generated operator secret in an `Authorization: Bearer …` header for the following endpoints. Do not copy the header to a support ticket.

@@ -6,7 +6,7 @@ import threading
 import time
 from copy import deepcopy
 
-from infrastructure.ai_queries import ProviderPaused, build_attempts
+from infrastructure.ai_queries import ProviderPaused, build_attempts, normalize_answer
 from infrastructure.answer_storage import freeze_attempts
 from infrastructure.api.contracts import validate_plan
 from infrastructure.api.runner import Audit, Services, batch_items, batch_key
@@ -193,16 +193,46 @@ class _CloudAudit(Audit):
         self.store.record_batch_receipt(self.id, group, receipt)
         self.data = self.store.get(self.id)
 
+    def _finish_collection(self):
+        """End a timed-out wait without claiming the provider finished its batch."""
+        self._active(reading=True)
+        if not any(a["status"] == "ok" for a in self.data["answers"]):
+            raise ProviderPaused("collection_timeout")
+        if not self.data.get("cloud_collection_closed"):
+            self.save(cloud_collection_closed=True, batch_job=None)
+        saved = {a["id"] for a in self.data["answers"]}
+        for attempt in self.data["attempts"]:
+            if attempt["id"] in saved:
+                continue
+            if self.data["batches"][batch_key(attempt)]["state"] != "submitted":
+                raise ProviderPaused("invalid_cloud_receipt")
+            self._check_running()
+            self._record(
+                normalize_answer(
+                    attempt, {"status": "error", "error_code": "collection_timeout"}
+                ),
+                "olostep",
+            )
+        self.data = self.store.get(self.id)
+
     def _poll(self):
         polls = self.data.get("cloud_polls", 0)
+        if self.data.get("cloud_collection_closed"):
+            self._finish_collection()
+            return
         if polls >= MAX_POLLS:
             raise ProviderPaused("collection_timeout")
         self.save(stage="7", cloud_polls=polls + 1)
+        read_failed = False
         for provider in CONFIG["providers"]:
             group = provider + ":1"
             if self.data["batches"][group]["state"] == "received":
                 continue
             job = {"operation": "collect", "provider": provider, "repeat": 1}
+            # Probe the completed list on every third poll while a receipt is
+            # pending. Regular status reads remain sufficient for fast batches.
+            if (polls + 1) % 3 == 0 or polls + 1 == MAX_POLLS:
+                job["partial"] = True
             self.save(batch_job=job)
             try:
                 # The shared collector persists each answer as it arrives and
@@ -212,10 +242,14 @@ class _CloudAudit(Audit):
                 reason = self.data.get("batch_error") or exc.code
                 if reason not in _TRANSIENT_READ:
                     raise ProviderPaused(reason) from None
+                read_failed = True
                 self.data = self.store.get(self.id)
         if any(b["state"] != "received" for b in self.data["batches"].values()):
             if polls + 1 >= MAX_POLLS:
-                raise ProviderPaused("collection_timeout")
+                if read_failed:
+                    raise ProviderPaused("collection_timeout")
+                self._finish_collection()
+                return
             self.save(cloud_poll_at=int(time.time()) + POLL_SECONDS)
             raise ProviderPaused("cloud_poll")
 

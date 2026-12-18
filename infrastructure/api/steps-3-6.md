@@ -13,6 +13,7 @@ Use the [two-offer input](examples/two-offers.json) with its [source page](examp
 | `offers[]` | `plan.offers[]` | Every original product remains available. The singular `plan.offer` describes the brand, URL and products with active jobs. |
 | `jobs[].job_id` | `jobs[].id` and `jobs[].job_id` | The original `offer_id` identifies the product. Context, core job and success criteria also map to situation, goal and criteria. |
 | `prompts[].prompt_id` | `questions[].id` | The first source prompt determines the ID and the verbatim text. |
+| `prompts[].language` | `plan.company.language` | Validate every supplied language against the market before grouping. Legacy prompts may omit this field. |
 | `prompts[]` | `questions[].links[]` | Each link carries `prompt_id`, `job_id`, `offer_id` and `type`. If spelling differed, recover it from `original_text`. |
 | Survey answer | `question_id` | Resolve this ID to **all** question links. Count the observation once in brand totals, even when two offers share it. |
 
