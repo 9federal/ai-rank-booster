@@ -107,8 +107,13 @@ def _format(payload):
             "properties": {"items": {"type": "array", "items": item}},
         }
     elif {"coverage", "client", "answers", "competitors", "pages"} <= payload.keys():
-        schema = Report.model_json_schema()
-        schema["properties"]["actions"].update(minItems=1, maxItems=3)
+        if "questions" in payload and "aliases" in payload:
+            from infrastructure.api.cloud_report import schema as report_schema
+
+            schema = report_schema(payload)
+        else:
+            schema = Report.model_json_schema()
+            schema["properties"]["actions"].update(minItems=1, maxItems=3)
     else:
         return {"type": "json_object"}
     for record in [schema, *schema.get("$defs", {}).values()]:

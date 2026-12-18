@@ -2,6 +2,12 @@
 
 (() => {
   const $ = id => document.getElementById(id);
+  if (typeof mark === "string") {
+    document.querySelector(".wordmark").insertAdjacentHTML("afterbegin", mark);
+    document.querySelectorAll("[data-service]").forEach(node => {
+      node.insertAdjacentHTML("afterbegin", service(Number(node.dataset.service)));
+    });
+  }
   const stages = [...$("stages").children];
   const lights = [...$("lights").children];
   const endpoint = "/judge/audits";

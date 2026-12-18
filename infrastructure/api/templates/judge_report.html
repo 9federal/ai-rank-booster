@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <title>{{ snapshot.brand }} · {{ 'Partial results' if snapshot.status == 'partial' else 'Report' }} · GeoLab</title>
+  <link rel="stylesheet" href="/flow2/font.css">
+  <link rel="stylesheet" href="/flow2/flow.css">
+  <link rel="stylesheet" href="/flow2/responsive.css">
+  <link rel="stylesheet" href="/static/judge.css">
+  <script defer src="/flow2/model.js"></script>
+  <script defer src="/flow2/icons.js"></script>
+  <script defer src="/flow2/ui.js"></script>
+</head>
+<body class="hosted">
+  <div id="app"></div>
+  <noscript>Enable JavaScript to inspect the report and its sources.</noscript>
+  <dialog id="panel" aria-labelledby="dialog-title"></dialog>
+  <div id="live" class="sr" role="status"></div>
+  <script id="snapshot" type="application/json">{{ snapshot|tojson }}</script>
+</body>
+</html>

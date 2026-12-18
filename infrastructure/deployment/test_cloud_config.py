@@ -113,6 +113,7 @@ class CloudConfigTest(unittest.TestCase):
         judges.services = cloud.configure(live())
         judges.store.acquire_worker_lock.side_effect = [RuntimeError("busy"), None]
         judges.active.return_value = "selected"
+        judges.store.get.return_value = {"status": "done"}
         end = Mock()
         end.is_set.side_effect = [False, False, True]
         with (
@@ -123,6 +124,23 @@ class CloudConfigTest(unittest.TestCase):
             self.assertFalse(judges.services.olostep_enabled())
             cloud.supervise(judges, end)
             worker.return_value.run_once.assert_called_once_with("selected")
+
+    def test_worker_failure_logging_never_includes_provider_text(self):
+        judges, end = Mock(), Mock()
+        judges.services = cloud.configure(live())
+        judges.store.get.return_value = {
+            "status": "paused",
+            "stage": "8",
+            "error_code": "private provider message",
+        }
+        end.is_set.side_effect = [False, True]
+        with (
+            patch.object(cloud, "CloudWorker"),
+            self.assertLogs(cloud.__name__, level="WARNING") as logs,
+        ):
+            cloud.supervise(judges, end)
+        self.assertIn("stage 8 (unavailable)", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
 
     def test_profile_selection(self):
         for name, module in (("reports", render), ("cloud", cloud)):
