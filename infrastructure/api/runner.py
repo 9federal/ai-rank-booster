@@ -20,11 +20,12 @@ from infrastructure.ai_queries import (
     build_attempts,
     run_attempt,
 )
+from infrastructure.answer_storage import freeze_attempts
 from infrastructure.competitor_site_fetching import fetch_competitor_pages
 from infrastructure.database import QuotaExceeded, Stopped, Store
 from infrastructure.integrations.codex import AnalysisUnavailable
 
-from . import sample
+from . import planning, sample
 from .contracts import handoff
 
 LOG = logging.getLogger(__name__)
@@ -50,10 +51,13 @@ class Services:
     """Configured by the server, never by submitted URLs, prompts or JSON fields."""
 
     business: Business | None = None
+    planning_skills: dict[str, str] | None = field(default=None, repr=False)
     fetch: Callable | None = None
     generate: Callable | None = None
     olostep_key: str = field(default="", repr=False)
     olostep_until: int = 0
+    grok_key: str = field(default="", repr=False)
+    grok_until: int = 0
     limits: dict = field(
         default_factory=lambda: {
             "pages": 60,
@@ -65,6 +69,15 @@ class Services:
 
     halted: threading.Event = field(default_factory=threading.Event)
     fixture: ModuleType = sample
+    cloud: bool = False
+
+    def grok_enabled(self):
+        return bool(
+            self.grok_key
+            and not self.halted.is_set()
+            and self.limits.get("grok", 0) > 0
+            and time.time() < self.grok_until
+        )
 
     def olostep_enabled(self, *, read_only=False):
         if self.halted.is_set() or not self.olostep_key:
@@ -79,12 +92,12 @@ def batch_key(item):
 
 
 def batch_items(audit, group):
-    questions = {q["id"]: q["text"] for q in audit["plan"]["questions"]}
-    return [
-        (attempt, questions[attempt["question_id"]])
-        for attempt in audit["attempts"]
-        if batch_key(attempt) == group
-    ]
+    # Old v1 schedules have only IDs. The worker freezes these on resume,
+    # before dispatch. Estimates can still read the old schedule meanwhile.
+    items = [a for a in audit["attempts"] if batch_key(a) == group]
+    if any("question_text" not in a for a in items):
+        items = freeze_attempts(audit["plan"]["questions"], items)
+    return [(attempt, attempt["question_text"]) for attempt in items]
 
 
 class Audit:
@@ -143,19 +156,65 @@ class Audit:
         if name in self.data:
             return
         self.save(stage=stage)
-        if not self.business:
+        callback = getattr(self.business, name, None)
+        if not callable(callback):
             raise ProviderPaused("awaiting_" + name)
         # Downstream modules may annotate their inputs. Never change stored evidence.
         try:
-            value = getattr(self.business, name)(*deepcopy(args), self.generate)
+            private = {}
+            if name == "competitors" and not self.fixture:
+                from .team import ranked_competitors
+
+                value, raw = ranked_competitors(
+                    callback, *deepcopy(args), self.generate
+                )
+                if raw is not None:
+                    private["competitor_candidates"] = raw
+            else:
+                value = callback(*deepcopy(args), self.generate)
             valid = handoff(name, value, self.data)
             if name == "plan":
-                build_attempts(valid["questions"], **self.data["config"])
+                planning.validate_scope(valid, self.data["config"])
         except ValueError:
             # Preserve the last good checkpoint. An operator can supply the
             # corrected JSON without repeating prior observations or analysis.
             raise ProviderPaused("invalid_stage_data") from None
-        self.save(**{name: valid})
+        self.save(**{name: valid}, **private)
+
+    def prepare_plan(self, page):
+        if "plan" in self.data:
+            return
+        skills = self.services.planning_skills
+        if self.fixture or (not skills and "extraction" not in self.data):
+            self.business_step("plan", "3-5", page)
+            return
+        while "plan" not in self.data:
+            step = planning.next_step(self.data)
+            self.save(stage=str(3 + planning.STAGES.index(step)))
+            if (
+                self.data.get("manual_steps")
+                or self.data.get("manual_planning")
+                or not skills
+                or step not in skills
+            ):
+                raise ProviderPaused("awaiting_" + planning.WAITING[step])
+            result = self.generate(skills[step], planning.planning_input(self.data))
+            try:
+                fields = planning.checkpoint(self.data, step, result)
+            except ValueError as exc:
+                # Permit a manual correction at this exact checkpoint. A model
+                # response or a validation trace must never appear in the logs.
+                code = str(exc)
+                self.save(
+                    manual_planning=True,
+                    planning_error=code
+                    if code.isascii()
+                    and code.replace("_", "").isalpha()
+                    and len(code) < 50
+                    else "invalid_stage_data",
+                )
+                raise ProviderPaused("awaiting_" + planning.WAITING[step]) from None
+            self.save(**fields)
 
     def _record(self, answer, origin):
         record = {**answer, "origin": origin}
@@ -234,6 +293,11 @@ class Audit:
             self.save(batch_error=None)
         else:
             entry = batches[group]
+            # A submitted receipt owns this audit's provider/repeat group.
+            # The store prevents manual answers and replacement submissions.
+            if entry["state"] != "submitted" or "imported_from" in self.data:
+                blocked("batch_mismatch")
+            saved = tuple(a for a in self.data["answers"] if batch_key(a) == group)
             self.save(stage="7")
             try:
                 result = olostep.collect(
@@ -243,6 +307,7 @@ class Audit:
                     items,
                     on_answer=lambda a: self._record(a, "olostep"),
                     before_request=self._guard_batch,
+                    **({"saved_answers": saved} if saved else {}),
                 )
             except ProviderPaused as exc:
                 blocked(exc.code)
@@ -251,21 +316,85 @@ class Audit:
             self.save(batches=batches, batch_job=None, batch_error=None)
         self.data = self.store.get(self.id)
 
+    def _grok(self, attempt_id):
+        from infrastructure.integrations import grok
+
+        calls = dict(self.data.get("grok_dispatches", {}))
+        slot = next((a for a in self.data["attempts"] if a["id"] == attempt_id), None)
+        if (
+            not slot
+            or slot["provider"] != "grok"
+            or attempt_id in calls
+            or any(a["id"] == attempt_id for a in self.data["answers"])
+        ):
+            raise ValueError("invalid_dispatch")
+        if not self.services.grok_enabled():
+            self.save(grok_job=None, grok_error="grok_disabled")
+            raise ProviderPaused("awaiting_answers")
+        calls[attempt_id] = {"state": "sending", "model": grok.MODEL}
+        try:
+            self.reserve("grok", grok_dispatches=calls, grok_job=None, stage="6")
+        except QuotaExceeded:
+            self.save(grok_job=None, grok_error="quota_grok")
+            raise ProviderPaused("awaiting_answers") from None
+
+        def guard():
+            if (
+                not self.services.grok_enabled()
+                or self.store.get(self.id)["status"] != "running"
+            ):
+                raise ProviderPaused("grok_disabled")
+
+        try:
+            answer = run_attempt(
+                slot,
+                slot["question_text"],
+                lambda question: grok.ask(
+                    self.services.grok_key,
+                    question,
+                    verified_until=self.services.grok_until,
+                    before_request=guard,
+                ),
+            )
+        except grok.SubmissionBlocked as exc:
+            self.store.finish_grok(self.id, attempt_id, blocked=exc.code)
+            raise ProviderPaused("awaiting_answers") from None
+        except ProviderPaused as exc:
+            self.store.finish_grok(self.id, attempt_id, unknown=exc.code)
+            raise ProviderPaused("submission_unknown") from None
+        self.store.finish_grok(
+            self.id, attempt_id, answer={**answer, "origin": "grok_api"}
+        )
+        self.data = self.store.get(self.id)
+
     def survey(self):
+        questions = self.data["plan"]["questions"]
         if "attempts" not in self.data:
-            questions = self.data["plan"]["questions"]
-            attempts = build_attempts(questions, **self.data["config"])
+            attempts = freeze_attempts(
+                questions, build_attempts(questions, **self.data["config"])
+            )
             self.save(stage="6")
             if self.fixture:
                 self.save(attempts=attempts)
             else:
-                self.reserve("survey", len(attempts), attempts=attempts)
+                try:
+                    self.reserve("survey", len(attempts), attempts=attempts)
+                except QuotaExceeded as exc:
+                    if exc.kind == "survey" and self.store.pause_unreserved_plan(
+                        self.id
+                    ):
+                        # The store already paused this run at the last editable step.
+                        raise Stopped() from None
+                    raise
+        elif any("question_text" not in a for a in self.data["attempts"]):
+            self.save(attempts=freeze_attempts(questions, self.data["attempts"]))
         if self.data.get("batch_job"):
             self._batch(self.data["batch_job"])
+        if self.data.get("grok_job"):
+            self._grok(self.data["grok_job"])
         if self.fixture:
-            questions = {q["id"]: q["text"] for q in self.data["plan"]["questions"]}
             for attempt in self.data["attempts"]:
-                question = questions[attempt["question_id"]]
+                question = attempt["question_text"]
                 self.save(stage="6")
                 result = run_attempt(
                     attempt, question, self.services.fixture.reply(attempt)
@@ -284,14 +413,14 @@ class Audit:
         if page["status"] != "ok" or not page.get("text", "").strip():
             self.save(status="failed", error_code="page_unavailable")
             return
-        self.business_step("plan", "3-5", page)
+        self.prepare_plan(page)
         self.survey()
         answers = self.data["answers"]
         if not any(a["status"] == "ok" for a in answers):
             self.save(status="failed", error_code="no_usable_answers")
             return
         plan = self.data["plan"]
-        self.business_step("competitors", "8", plan["offer"], answers)
+        self.business_step("competitors", "8", planning.competitor_offer(plan), answers)
         rivals = self.data["competitors"]
         seen = {p["competitor_id"] for p in self.data.get("pages", [])}
         remaining = [c for c in rivals if c.get("url") and c["id"] not in seen]

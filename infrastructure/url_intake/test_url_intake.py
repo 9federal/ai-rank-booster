@@ -8,7 +8,7 @@ class URLTests(unittest.TestCase):
     def test_pure_idempotent_normalization(self):
         examples = {
             "HTTPS://Kursraum.Example.:443#about": "https://kursraum.example/",
-            "https://tést.example/е?q=ö&x=%2F#test": "https://xn--tst-bma.example/%D0%B5?q=%C3%B6&x=%2F",
+            "https://tést.example/é?q=ö&x=%2F#test": "https://xn--tst-bma.example/%C3%A9?q=%C3%B6&x=%2F",
             "https://[2606:4700:4700:0::1111]:443": "https://[2606:4700:4700::1111]/",
             "https://8.8.8.8": "https://8.8.8.8/",
         }
@@ -80,7 +80,7 @@ class URLTests(unittest.TestCase):
             "//example.org",
             "file:///etc/hosts",
             "javascript:alert(1)",
-            "https://example.org/" + "ё" * 500,
+            "https://example.org/" + "é" * 500,
             "x" * 3000,
         ):
             with self.assertRaises(ValueError):

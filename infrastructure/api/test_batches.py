@@ -8,6 +8,14 @@ from infrastructure.api import sample
 from infrastructure.api.runner import Services
 from infrastructure.api.test_workflow import LIMITS, ApiCase
 from infrastructure.integrations import olostep
+from infrastructure.integrations.test_olostep import (
+    FREE,
+    GPT,
+    PROMPTS,
+    info,
+    retrieve,
+    rows,
+)
 
 
 class BatchTest(ApiCase):
@@ -155,3 +163,84 @@ class BatchTest(ApiCase):
         self.assertFalse(row["can_resume"])
         self.assertEqual(self.send().status_code, 409)
         self.assertNotIn("olostep", self.db.usage())
+
+
+class BatchRecoveryTest(ApiCase):
+    def test_partial_timeout_reopens_same_receipt_and_only_downloads_missing_items(
+        self,
+    ):
+        self.setup_app(
+            Services(
+                fetch=sample.fetch,
+                olostep_key="offline",
+                olostep_until=int(time.time()) + 600,
+                limits=LIMITS.copy(),
+            )
+        )
+        self.start_audit("manual", config={"providers": [GPT], "repeats": 2})
+        plan = sample.plan(None, None)
+        plan["questions"] = [
+            {"id": f"q{i}", "job_id": "j1", "type": "demo_time", "text": text}
+            for i, text in enumerate(PROMPTS)
+        ]
+        self.supply("plan", plan)
+        # A manual answer for another repeat belongs to the same audit.
+        manual = {"status": "ok", "text": "Other repeat"}
+        self.assertEqual(self.post(self.path + "/answers/a2", manual).status_code, 200)
+        endpoint = self.path + "/batches/chatgpt_search/1/"
+        page = rows()
+        page["items"][0]["custom_id"] = "a3"
+        exchanges = [
+            FREE,
+            {"id": "batch_1"},
+            info(),
+            page,
+            retrieve(answer_markdown="First", web_searched=True),
+            ProviderPaused("timeout"),
+            info(),
+            page,
+            retrieve(answer_markdown="Second", web_searched=True),
+        ]
+        with patch.object(olostep, "_request", side_effect=exchanges) as transport:
+            self.assertEqual(
+                self.post(endpoint + "submit", {"credits": 10}).status_code, 202
+            )
+            self.tick()
+            self.assertEqual(self.post(endpoint + "collect").status_code, 202)
+            paused = self.tick()
+            self.assertEqual(paused["batch_error"], "timeout")
+            group = paused["batches"]["chatgpt_search:1"]
+            self.assertEqual((group["id"], group["state"]), ("batch_1", "submitted"))
+            self.assertEqual(paused["answers"][1]["text"], "First")
+            self.assertEqual(
+                self.post(endpoint + "submit", {"credits": 10}).status_code, 409
+            )
+            usage = self.db.usage()
+            self.assertEqual(usage["olostep"], 10)
+
+            self.setup_app(Services(olostep_key="offline"))
+            self.assertTrue(self.login.json["olostep_read_only"])
+            self.assertFalse(self.login.json["olostep_enabled"])
+            self.assertEqual(self.post(endpoint + "collect").status_code, 202)
+            with patch.object(
+                self.db, "save_answer", wraps=self.db.save_answer
+            ) as save:
+                complete = self.tick()
+            save.assert_called_once()
+            self.assertEqual(save.call_args.args[1]["id"], "a3")
+            self.assertEqual(complete["answers"][:2], paused["answers"])
+            self.assertEqual(complete["answers"][2]["text"], "Second")
+            self.assertEqual(
+                complete["batches"]["chatgpt_search:1"]["state"], "received"
+            )
+            self.assertEqual(self.db.usage(), usage)
+            self.assertEqual(self.post(endpoint + "collect").status_code, 409)
+            self.assertEqual(
+                [c.args[1] for c in transport.call_args_list[6:]],
+                [
+                    "/v1/batches/batch_1",
+                    "/v1/batches/batch_1/items?status=completed",
+                    "/v1/retrieve?retrieve_id=ret_1&formats=json",
+                ],
+            )
+            self.assertEqual(sum(len(c.args) == 3 for c in transport.call_args_list), 1)

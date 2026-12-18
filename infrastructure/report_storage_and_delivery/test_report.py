@@ -137,10 +137,13 @@ class PublicSnapshotTest(unittest.TestCase):
         app.register_blueprint(blueprint)
         with app.test_request_context():
             html = render_template("report.html", snapshot=snapshot)
-        self.assertIn("Данные вымышлены", html)
-        self.assertIn("Введено оператором", html)
-        self.assertIn("Через Olostep", html)
-        self.assertIn("Неполный замер", html)
+        self.assertIn('<html lang="en">', html)
+        self.assertIn("Demo · Fictional data", html)
+        self.assertIn("Entered manually", html)
+        self.assertIn("Via Olostep", html)
+        self.assertIn("Partial results", html)
+        self.assertIn('aria-label="Kursraum recommendation rate"', html)
+        self.assertIn('data-label="Price"', html)
         self.assertIn("&lt;script&gt;", html)
         self.assertIn("&lt;img src=x&gt;", html)
         self.assertNotIn("<script", html)
@@ -172,10 +175,27 @@ class PublicSnapshotTest(unittest.TestCase):
                 view = build_snapshot(self.audit, ["a1"])
                 self.assertEqual(
                     view["answers"][0]["text"],
-                    "Before [скрыто] After"
+                    "Before [redacted] After"
                     if not value.startswith("{")
-                    else "Before {[скрыто]} After",
+                    else "Before {[redacted]} After",
                 )
+
+    def test_english_report_formats_fractional_rates_and_single_answers(self):
+        snapshot = build_snapshot(self.audit, [])
+        app = Flask(__name__)
+        app.register_blueprint(blueprint)
+        with app.app_context():
+            snapshot["report"]["coverage"]["ok"] = 3
+            html = offline_html(snapshot)
+            self.assertIn("66.7%", html)
+            self.assertIn("The owner shared only the summary.", html)
+            snapshot["report"]["coverage"].update(ok=1, planned=1)
+            snapshot["report"]["metrics"] = [
+                dict(snapshot["report"]["metrics"][0], recommended=1)
+            ]
+            html = offline_html(snapshot)
+            self.assertIn("1 usable answer from 1 attempt</strong>", html)
+            self.assertIn("Recommended in 1 of 1 usable answer</p>", html)
 
     def test_offline_document_inlines_only_local_styles_and_uses_same_projection(self):
         self.audit["answers"][1]["text"] = '</style><script>alert("untrusted")</script>'

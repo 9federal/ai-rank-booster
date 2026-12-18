@@ -65,6 +65,39 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.config(local=False, **{flag: value})
 
+    def test_planning_skills_need_explicit_budget_local_mode_and_all_files(self):
+        flags = {"GEOLAB_PLANNING_SKILLS": "1", "GEOLAB_CODEX_CALLS": "3"}
+        with self.assertRaises(ValueError):
+            self.config(local=False, **flags)
+        with self.assertRaises(ValueError):
+            self.config(GEOLAB_PLANNING_SKILLS="1")
+        with (
+            patch("infrastructure.deployment.__main__.importlib.import_module"),
+            self.assertRaisesRegex(ValueError, "choose one planning"),
+        ):
+            self.config(GEOLAB_BUSINESS_MODULE="business_logic", **flags)
+        combined = self.config(
+            GEOLAB_BUSINESS_MODULE="business_logic",
+            GEOLAB_PLANNING_SKILLS="3-4",
+            GEOLAB_CODEX_CALLS="3",
+        )
+        self.assertTrue(callable(combined.business.competitors))
+        self.assertEqual(set(combined.planning_skills), {"offers", "jobs"})
+        with (
+            patch.object(Path, "is_file", return_value=False),
+            self.assertRaisesRegex(ValueError, "missing planning skill"),
+        ):
+            self.config(**flags)
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(Path, "read_text", side_effect=["first", "second", "third"]),
+        ):
+            config = self.config(**flags)
+        self.assertEqual(
+            config.planning_skills,
+            {"offers": "first", "jobs": "second", "prompts": "third"},
+        )
+
     def test_operator_key_is_private_stable_and_never_follows_symlinks(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "key"

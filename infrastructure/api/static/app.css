@@ -137,12 +137,26 @@ button.history-item { display: block; min-width: 0; padding: 12px; width: 100%; 
   padding: clamp(30px, 4vw, 58px) clamp(22px, 4.2vw, 68px) 68px;
 }
 #create { max-width: 930px; margin: auto }
+#reports .panel { display: grid; justify-items: start; gap: 14px }
 .lead { font-size: 16px; line-height: 1.6; margin-top: 9px; text-wrap: pretty }
 .panel {
   border: 1px solid var(--line); border-radius: 17px; padding: clamp(20px, 2.2vw, 32px);
   background: white; box-shadow: 0 2px 3px #29463c04; margin-top: 20px; min-width: 0;
 }
-#start { margin-top: 30px }
+#start { margin-top: 24px; padding-top: 16px }
+#depth { display: block; margin: 0; padding: 0; height: 32px; cursor: pointer; accent-color: var(--accent) }
+#depth-scale { display: flex; justify-content: space-between; margin: -4px 8px 12px; font-size: 12px; color: var(--muted) }
+#depth-scale span { width: 0; display: flex; justify-content: center; font-variant-numeric: tabular-nums }
+.depth-links { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px }
+.depth-links button { padding: 3px; min-height: 35px; color: var(--muted); font-size: 13px; transition: none }
+.depth-links button[aria-pressed=true] { border-color: #addbca; color: var(--deep) }
+.depth-links button:hover { color: var(--accent) }
+.depth-plan { display: grid; gap: 10px; padding: 16px; margin: 12px 0 20px; border-radius: 12px; background: var(--paper) }
+.depth-plan h2 { font-size: 18px }
+#workload:empty { display: none }
+#workload { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; color: var(--muted); font-size: 13px }
+#workload strong { display: block; font-size: 22px; color: var(--accent); font-variant-numeric: tabular-nums }
+#estimate { font-size: 14px }
 .url-line { display: flex; gap: 10px; margin-top: 9px }
 .url-line .field { flex: 1 }
 #begin { font-size: 15px; padding-inline: 22px; gap: 12px }
@@ -154,7 +168,7 @@ button.history-item { display: block; min-width: 0; padding: 12px; width: 100%; 
 }
 .chip:has(:checked) { color: var(--deep); background: #f0faf5; border-color: #addbca }
 .chip:hover { border-color: var(--accent) }
-#estimate, #offline, #halted { font-size: 14px; padding-top: 16px; border-top: 1px solid var(--line) }
+#offline, #halted { font-size: 14px; padding-top: 16px; border-top: 1px solid var(--line) }
 #offline, #halted { margin-top: 20px }
 .sample {
   display: flex; align-items: center; justify-content: space-between; overflow: hidden; gap: 30px;
@@ -183,6 +197,12 @@ button.history-item { display: block; min-width: 0; padding: 12px; width: 100%; 
 .audit-head .section-title { margin-top: 14px }
 .audit-head h1 { flex: 1 1 275px }
 .audit-head .address { margin-top: 7px; font-size: 14px }
+.demo-note, .plan-summary { margin-top: 12px; font-size: 14px }
+.batches > p { font-size: 14px; margin: 8px 0 16px }
+.batch { border-top: 1px solid var(--line); padding-block: 12px; font-size: 14px }
+.batch small { display: block; margin-top: 3px }
+.batch button { color: var(--deep); min-width: 115px }
+.slot.unknown { color: var(--bad); border-color: var(--bad); background: #fceae5 }
 .tools { gap: 6px }
 .badge {
   display: inline-flex; align-items: center; gap: 5px; background: #edf0ef; color: #465450;
@@ -231,6 +251,12 @@ summary::marker { color: var(--accent); font-size: .82em }
 .answers > p { font-size: 14px }
 .matrix tbody th { min-width: 205px; font-weight: normal }
 .matrix th small { display: block; margin-bottom: 4px; font-size: 12px }
+.question-links summary { min-height: 40px; padding-block: 10px; font-size: 13px; color: var(--accent) }
+.question-links summary:hover { color: var(--deep); text-decoration: underline; text-underline-offset: 3px }
+.question-links summary:focus-visible { outline-offset: -2px }
+.question-links ul { display: grid; gap: 12px; padding: 12px; list-style: none; background: var(--paper); border-radius: 8px; font-size: 13px }
+.question-links li { min-width: 0 }
+.matrix .question-links small { margin: 4px 0 0 }
 .matrix :is(th,td):not(:first-child) { text-align: center; min-width: 116px }
 .slots { display: grid; grid-template-columns: repeat(2, 44px); justify-content: center; gap: 5px }
 .slot { min-height: 36px; border-radius: 8px; padding: 3px 6px; gap: 4px; font-size: 13px }
@@ -242,6 +268,10 @@ summary::marker { color: var(--accent); font-size: .82em }
 :is(.legend, .slot) .icon { width: 16px; height: 16px; stroke-width: 2.2 }
 .handoff p { margin-block: 10px 16px }
 .handoff .row { margin-top: 16px }
+.job-picker { display: grid; gap: 8px; margin-bottom: 14px; overflow-wrap: anywhere }
+.job-picker legend { margin-bottom: 8px }
+.job-picker .warning { color: var(--bad) }
+.job-picker label:has(:checked) { background: #f0faf5 }
 
 /* Evidence and publication dialogs */
 dialog {
@@ -308,6 +338,11 @@ input::file-selector-button { font: inherit; margin-right: 10px; padding: 6px 12
   .lead { font-size: 15px; line-height: 1.45 }
   .panel { padding: 18px 15px; border-radius: 14px; margin-top: 14px }
   #start { margin-top: 22px }
+  .depth-plan { padding: 12px }
+  .depth-links { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  .depth-links button { font-size: 13px }
+  #workload { font-size: 12px }
+  #workload strong { font-size: 18px }
   .url-line { display: grid; grid-template-columns: minmax(0, 1fr) }
   #begin { min-height: 45px }
   #settings { margin: 18px 0; gap: 12px }

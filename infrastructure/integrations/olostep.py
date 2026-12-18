@@ -79,14 +79,17 @@ def _request(
     # environment variables and does not follow a Location response header.
     connection = None
     try:
+        # A GEO payload includes the original provider trace. Fetching it can
+        # take longer than a status lookup, particularly on the first read.
+        retrieving = path.startswith("/v1/retrieve?")
         connection = http.client.HTTPSConnection(
             "api.olostep.com",
-            timeout=10,
+            timeout=30 if retrieving else 10,
             context=ssl.create_default_context(cafile=certifi.where()),
         )
         if before_request is not None:
             before_request()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + (45 if retrieving else 15)
         connection.request("POST" if body else "GET", path, body=body, headers=headers)
         with connection.getresponse() as response:
             if response.status != 200:
@@ -160,10 +163,14 @@ def submit(
     items: Items,
     *,
     country: str | None = None,
+    minimum_credits: int = 0,
     before_request: Guard = None,
 ) -> str:
     """Submit one pre-reserved provider/repeat group once. Never send the offer."""
     expected = _prepare(provider, items)
+    if type(minimum_credits) is not int or minimum_credits < 0:
+        raise ValueError("invalid_minimum_credits")
+    required = max(minimum_credits, credits(provider, len(expected)))
     parser, endpoint, _ = _ENGINES[provider]
     payload = {
         "parser": {"id": parser},
@@ -198,7 +205,7 @@ def submit(
         if (
             info.get("allow_usage") is not True
             or type(balance) is not int
-            or balance < credits(provider, len(expected))
+            or balance < required
         ):
             raise ProviderPaused("quota_exceeded")
         reply = _request(api_key, _BATCHES, payload, before_request=before_post)
@@ -209,9 +216,9 @@ def submit(
         raise SubmissionBlocked(exc.code) from None
 
 
-def _check_url(value: str, provider: str, question: str) -> None:
+def _check_url(value: str, provider: str, question: str, *, endpoint=None) -> None:
     """Check that the batch row belongs to this provider and exact question."""
-    endpoint = urlsplit(_ENGINES[provider][1])
+    endpoint = urlsplit(endpoint or _ENGINES[provider][1])
     try:
         actual = urlsplit(value) if isinstance(value, str) else None
         if (
@@ -229,7 +236,9 @@ def _check_url(value: str, provider: str, question: str) -> None:
         raise ProviderPaused("batch_mismatch") from None
 
 
-def _load_items(api_key, provider, batch_id, expected, before_request):
+def _load_items(
+    api_key, provider, batch_id, expected, before_request, *, endpoint=None
+):
     """Bind by custom_id, never by row position, URL alone, or answer order."""
     by_id, retrieved = {}, set()
     for status in ("completed", "failed"):
@@ -241,8 +250,12 @@ def _load_items(api_key, provider, batch_id, expected, before_request):
             path = f"{_BATCHES}/{batch_id}/items?{urlencode(params)}"
             page = _request(api_key, path, before_request=before_request)
             rows = page.get("items")
+            # Live GEO lists identify the batch by id. Older lists use
+            # batch_id. Never let a matching field override a conflicting ID.
+            identifiers = [page[k] for k in ("batch_id", "id") if k in page]
             if (
-                page.get("batch_id") != batch_id
+                not identifiers
+                or any(value != batch_id for value in identifiers)
                 or page.get("status") != status
                 or not isinstance(rows, list)
                 or len(rows) > len(expected)
@@ -252,7 +265,9 @@ def _load_items(api_key, provider, batch_id, expected, before_request):
                 key = row.get("custom_id") if isinstance(row, dict) else None
                 if not isinstance(key, str) or key not in expected or key in by_id:
                     raise ProviderPaused("batch_mismatch")
-                _check_url(row.get("url"), provider, expected[key][1])
+                _check_url(
+                    row.get("url"), provider, expected[key][1], endpoint=endpoint
+                )
                 rid = None
                 if status == "completed":
                     rid = _remote_id(row.get("retrieve_id"))
@@ -325,6 +340,34 @@ def _parse(attempt: dict, question: str, data: dict) -> dict:
     return result
 
 
+def _failure(attempt, status):
+    code = "batch_failed" if status == "failed" else "item_failed"
+    return normalize_answer(attempt, {"status": "error", "error_code": code})
+
+
+def _saved_results(saved_answers, expected, retrieved, status):
+    """Reconcile the worker's immutable answers with this receipt before any writes."""
+    saved = {}
+    for row in saved_answers:
+        try:
+            key = validate_attempt(row)["id"]
+            if key not in expected or key in saved or row.get("origin") != "olostep":
+                raise ProviderPaused("batch_mismatch")
+            attempt = expected[key][0]
+            answer = normalize_answer(attempt, row)
+        except ValueError:
+            raise ProviderPaused("batch_mismatch") from None
+        # A failed item has no retrieve_id. A changed provider disposition
+        # cannot safely be combined with the previously committed observation.
+        if retrieved.get(key) is None:
+            if answer != _failure(attempt, status):
+                raise ProviderPaused("batch_mismatch")
+        elif answer.get("error_code") in ("batch_failed", "item_failed"):
+            raise ProviderPaused("batch_mismatch")
+        saved[key] = answer
+    return saved
+
+
 def collect(
     api_key: str,
     provider: str,
@@ -333,10 +376,12 @@ def collect(
     *,
     on_answer: Callable[[dict], None] | None = None,
     before_request: Guard = None,
+    saved_answers: tuple[dict, ...] = (),
 ) -> list[dict] | None:
-    """One read-only check. Persist each result immediately via an idempotent callback.
+    """One read-only check. The callback receives only newly collected results.
 
-    Pass all original items even after a partial collection. None means pending.
+    Pass all original items and only answers stored for this receipt. Return
+    the complete ordered result, including saved answers, or None if pending.
     """
     expected = _prepare(provider, items)
     info = _request(
@@ -345,6 +390,7 @@ def collect(
     if (
         info.get("id") != batch_id
         or info.get("parser") != _ENGINES[provider][0]
+        or type(info.get("total_urls")) is not int
         or info.get("total_urls") != len(expected)
     ):
         raise ProviderPaused("batch_mismatch")
@@ -356,12 +402,15 @@ def collect(
     retrieved = {}
     if status == "completed":
         retrieved = _load_items(api_key, provider, batch_id, expected, before_request)
+    saved = _saved_results(saved_answers, expected, retrieved, status)
     answers = []
     for key, (attempt, question) in expected.items():
+        if key in saved:
+            answers.append(saved[key])
+            continue
         rid = retrieved.get(key)
         if rid is None:
-            code = "batch_failed" if status == "failed" else "item_failed"
-            answer = normalize_answer(attempt, {"status": "error", "error_code": code})
+            answer = _failure(attempt, status)
         else:
             item = _request(
                 api_key,

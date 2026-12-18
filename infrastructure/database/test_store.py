@@ -19,7 +19,7 @@ ANSWER = {
     "provider": "chatgpt_search",
     "repeat": 1,
     "status": "ok",
-    "text": "1. Abendwerk — занятие в 19:00.\n2. Kursraum — вечерняя группа.",
+    "text": "1. Abendwerk — class at 7 pm.\n2. Kursraum — evening group.",
     "sources": [{"url": "https://abendwerk.example/workshop", "title": "Abendwerk"}],
 }
 
@@ -34,7 +34,7 @@ def completed():
         "mode": "fixture",
         "status": "done",
         "page": {"url": URL, "status": "ok", "text": "Kursraum"},
-        "plan": {"questions": [{"id": "q1", "text": "Когда занятие?"}]},
+        "plan": {"questions": [{"id": "q1", "text": "When does the class start?"}]},
         "attempts": [
             {key: a[key] for key in ("id", "question_id", "provider", "repeat")}
             for a in answers

@@ -50,26 +50,30 @@ def reserve_many(
         )
 
 
-def release_preflight(execute, audit_id: str, credits: int, total: int) -> bool:
-    """Release only one unsent Olostep group under the caller's write lock."""
+def release_preflight(
+    execute, audit_id: str, credits: int, total: int, *, kind="olostep"
+) -> bool:
+    """Release a certified unsent operation under the caller's write lock."""
+    if kind not in {"olostep", "grok"}:
+        return False
     if type(credits) is not int or type(total) is not int or not 0 < credits <= total:
         return False
     row = execute(
         """SELECT amount FROM geolab_reservations
-           WHERE audit_id = ? AND kind = 'olostep'""",
-        (audit_id,),
+           WHERE audit_id = ? AND kind = ?""",
+        (audit_id, kind),
     ).fetchone()
     if not row or row["amount"] < total:
         return False
     if row["amount"] == credits:
         execute(
-            "DELETE FROM geolab_reservations WHERE audit_id = ? AND kind = 'olostep'",
-            (audit_id,),
+            "DELETE FROM geolab_reservations WHERE audit_id = ? AND kind = ?",
+            (audit_id, kind),
         )
     else:
         execute(
             """UPDATE geolab_reservations SET amount = amount - ?
-               WHERE audit_id = ? AND kind = 'olostep'""",
-            (credits, audit_id),
+               WHERE audit_id = ? AND kind = ?""",
+            (credits, audit_id, kind),
         )
     return True

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from collections import Counter
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
 
+from infrastructure.ai_queries.guard import validate_blind_text
 from infrastructure.url_intake import normalize_url
 
 
@@ -118,24 +118,79 @@ def _canonical(value):
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
-def validate_plan(data, url):
+def question_key(text):
+    return _canonical("".join(c for c in text if unicodedata.category(c) != "Cf"))
+
+
+def _merge_legacy_questions(data):
+    """Normalize new single-offer handoffs only. Never rewrite historical audits."""
+    if not isinstance(data, dict) or "offers" in data or "company" in data:
+        return data
+    raw = data.get("questions")
+    if not isinstance(raw, list):
+        return data
+    groups = {}
+    for item in raw:
+        q = Question.model_validate(item).model_dump()
+        key = question_key(q["text"])
+        if key in groups:
+            require("duplicates" not in q, "nested_duplicate")
+            duplicates = groups[key].setdefault("duplicates", [])
+            require(isinstance(duplicates, list), "invalid_duplicates")
+            duplicates.append(q)
+        else:
+            groups[key] = q
+    return {**data, "questions": list(groups.values())}
+
+
+def validate_plan(data, url, page=None):
+    if isinstance(data, dict) and "prompts" in data:
+        from .planning import combined_plan
+
+        # A combined business result must never bypass the linked checks by
+        # appending a different, legacy offer or questions array.
+        data = combined_plan(data, url, page)
     plan = Plan.model_validate(data)
     require(plan.offer.url == url, "offer_url_mismatch")
     jobs = [j.id for j in plan.jobs]
     require(_unique(jobs) and _unique([q.id for q in plan.questions]), "duplicate_id")
-    require(_unique([_canonical(q.text) for q in plan.questions]), "duplicate_question")
-    brand = _canonical(plan.offer.brand)
+    keys = [question_key(q.text) for q in plan.questions]
+    require(all(keys), "invalid_text")
+    require(_unique(keys), "duplicate_question")
+    result = plan.model_dump(mode="json")
     for question in plan.questions:
         require(question.job_id in jobs, "unknown_job")
-        # A guard for accidental leakage of the known client. Business owns the full brand policy.
-        require(
-            not re.search(
-                r"(?<![^\W_])" + re.escape(brand) + r"(?![^\W_])",
-                _canonical(question.text),
-            ),
-            "brand_in_question",
-        )
-    return plan.model_dump(mode="json")
+    if (
+        "offers" in result
+        or "company" in result
+        or any("links" in q for q in result["questions"])
+    ):
+        from .planning import validate_linked_plan
+
+        validate_linked_plan(result, page)
+    else:
+        offer = result["offer"]
+        seen = {q.id for q in plan.questions}
+        for question in result["questions"]:
+            validate_blind_text(
+                question["text"], url=url, company=offer, offers=[offer]
+            )
+            duplicates = question.get("duplicates", [])
+            require(isinstance(duplicates, list), "invalid_duplicates")
+            for value in duplicates:
+                other = Question.model_validate(value)
+                require(
+                    "duplicates" not in value and "links" not in value,
+                    "nested_duplicate",
+                )
+                require(other.id not in seen, "duplicate_id")
+                seen.add(other.id)
+                require(other.job_id in jobs, "unknown_job")
+                require(
+                    question_key(other.text) == question_key(question["text"]),
+                    "duplicate_mismatch",
+                )
+    return result
 
 
 def _refs(rows, answers):
@@ -146,13 +201,20 @@ def _refs(rows, answers):
         )
 
 
-def validate_competitors(data, answers, brand=None):
+def client_aliases(plan):
+    return plan.get("company", plan["offer"]).get("aliases", [])
+
+
+def validate_competitors(data, answers, brand=None, aliases=()):
     rivals = COMPETITORS.validate_python(data, strict=True)
     require(_unique([c.id for c in rivals]), "duplicate_competitor")
-    names = [_canonical(c.name) for c in rivals]
+    names = [question_key(c.name) for c in rivals]
+    excluded = {question_key(alias) for alias in aliases}
     if brand is not None:
-        names.append(_canonical(brand))
-    require(_unique(names), "ambiguous_brand")
+        excluded.add(question_key(brand))
+    require(
+        all(names) and _unique(names) and excluded.isdisjoint(names), "ambiguous_brand"
+    )
     _refs(rivals, answers)
     return [c.model_dump(mode="json") for c in rivals]
 
@@ -209,10 +271,15 @@ def validate_report(data, audit):
 
 def handoff(name, data, audit):
     if name == "plan":
-        return validate_plan(data, audit["url"])
+        return validate_plan(
+            _merge_legacy_questions(data), audit["url"], audit.get("page")
+        )
     if name == "competitors":
         return validate_competitors(
-            data, audit["answers"], audit["plan"]["offer"]["brand"]
+            data,
+            audit["answers"],
+            audit["plan"]["offer"]["brand"],
+            client_aliases(audit["plan"]),
         )
     if name == "report":
         return validate_report(data, audit)

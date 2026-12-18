@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from waitress import create_server
 
+from infrastructure.api.planning import STAGES
 from infrastructure.api.runner import Services, Worker
 from infrastructure.api.web import MAX_IMPORT, create_app
 from infrastructure.database import Store
@@ -32,24 +33,53 @@ def limit(name, default, maximum):
 def configure(*, local):
     """Only explicit operator configuration enables any outbound service."""
     module = os.getenv("GEOLAB_BUSINESS_MODULE")
-    if not local and (module or os.getenv("GEOLAB_FETCH") == "1"):
+    use_skills = os.getenv("GEOLAB_PLANNING_SKILLS") == "1"
+    partial_skills = os.getenv("GEOLAB_PLANNING_SKILLS") == "3-4"
+    use_skills = use_skills or partial_skills
+    if not local and (module or use_skills or os.getenv("GEOLAB_FETCH") == "1"):
         raise ValueError("use an offline import for public reports")
     business = None
     if module:
         if not re.fullmatch(r"business_logic(?:\.[a-zA-Z_]\w*)*", module):
             raise ValueError("use a local module under business_logic")
         business = importlib.import_module(module)
-        for name in ("plan", "competitors", "report"):
-            if not callable(getattr(business, name, None)):
-                raise TypeError(f"business module must provide {name}()")
+        # A team module may ship one stage at a time. A missing stage pauses
+        # at the same JSON handoff the operator can already use.
+        callbacks = {
+            name
+            for name in ("plan", "competitors", "report")
+            if callable(getattr(business, name, None))
+        }
+        if not callbacks:
+            raise ValueError("missing business callbacks")
+        if use_skills and "plan" in callbacks:
+            raise ValueError("choose one planning implementation")
 
     limits = {
         "pages": limit("PAGE_LIMIT", 60, 1000),
         "survey": limit("ATTEMPT_LIMIT", 120, 1000),
         "analysis": limit("CODEX_CALLS", 0, 100),
         "olostep": limit("OLOSTEP_CREDITS", 0, 1000),
+        "grok": limit("GROK_CALLS", 0, 120),
     }
-    if limits["analysis"] and (not local or not business):
+    skills = None
+    if use_skills:
+        if limits["analysis"] < (2 if partial_skills else 3):
+            raise ValueError("reserve one analysis call for each planning instruction")
+        base = Path(__file__).resolve().parents[2] / "business_logic"
+        folders = ("offer_identification", "jtbd_analysis", "prompt_generation")
+        skills = {}
+        for step, folder in zip(STAGES, folders, strict=True):
+            if step == "prompts" and partial_skills:
+                break
+            path = base / folder / "SKILL.md"
+            if (
+                not path.is_file()
+                or not (task := path.read_text(encoding="utf-8")).strip()
+            ):
+                raise ValueError(f"missing planning skill in {folder}")
+            skills[step] = task
+    if limits["analysis"] and (not local or not (business or skills)):
         raise ValueError("Codex requires a local operator and a business module")
     until = 0
     key = ""
@@ -70,8 +100,24 @@ def configure(*, local):
         if not local or not os.getenv("OLOSTEP_API_KEY"):
             raise ValueError("read-only batch retrieval requires a local key")
         key = os.environ["OLOSTEP_API_KEY"]
+    grok_key, grok_until = "", 0
+    if limits["grok"]:
+        grok_until = int(os.getenv("GEOLAB_GROK_UNTIL", "0"))
+        grok_key = os.getenv("XAI_API_KEY", "")
+        if (
+            not local
+            or not grok_key
+            or os.getenv("GEOLAB_GROK_FREE_VERIFIED") != "1"
+            or not time.time() < grok_until <= time.time() + 7200
+        ):
+            raise ValueError(
+                "Grok requires a local key, verified no-overage credits and expiry within two hours"
+            )
     return Services(
+        grok_key=grok_key,
+        grok_until=grok_until,
         business=business,
+        planning_skills=skills,
         fetch=fetch_page if os.getenv("GEOLAB_FETCH") == "1" else None,
         generate=codex.generate if limits["analysis"] else None,
         olostep_key=key,
@@ -117,6 +163,17 @@ def main():
     os.umask(0o077)
     logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("infrastructure.api.runner").setLevel(logging.INFO)
+    mode = os.getenv("GEOLAB_MODE", "local")
+    if mode == "cloud":
+        from .cloud import main as serve_cloud
+
+        return serve_cloud()
+    if mode == "reports":
+        from .render import main as serve_reports
+
+        return serve_reports()
+    if mode != "local":
+        raise ValueError("unknown deployment mode")
     port = int(os.getenv("PORT", "8766"))
     public = os.getenv("GEOLAB_PUBLIC") == "1"
     if not 1 <= port <= 65535:

@@ -48,9 +48,9 @@ def _identifier(value: object) -> str:
     return value
 
 
-def validate_attempt(attempt: dict) -> dict:
+def validate_attempt(attempt: dict, *, providers: tuple[str, ...] = PROVIDERS) -> dict:
     """Copy only server-controlled identity fields into an answer."""
-    if not isinstance(attempt, dict) or attempt.get("provider") not in PROVIDERS:
+    if not isinstance(attempt, dict) or attempt.get("provider") not in providers:
         raise ValueError("invalid_provider")
     repeat = attempt.get("repeat")
     if type(repeat) is not int or not 1 <= repeat <= MAX_REPEATS:
@@ -68,7 +68,11 @@ def validate_question(text: str) -> str:
 
 
 def build_attempts(
-    questions: list[dict], providers: list[str] | tuple[str, ...], repeats: int
+    questions: list[dict],
+    providers: list[str] | tuple[str, ...],
+    repeats: int,
+    *,
+    depth: int | None = None,
 ) -> list[dict]:
     """Assign stable IDs in question/provider/repeat order. Never dispatch here."""
     if not isinstance(questions, list) or not 1 <= len(questions) <= MAX_QUESTIONS:
@@ -82,6 +86,16 @@ def build_attempts(
         raise ValueError("invalid_providers")
     if type(repeats) is not int or not 1 <= repeats <= MAX_REPEATS:
         raise ValueError("invalid_repeats")
+    if depth is not None:
+        if (
+            type(depth) is not int
+            or not 1 <= depth <= 4
+            or set(providers) != {"chatgpt_search", "google_ai_overviews"}
+            or repeats != (1 if depth == 1 else 2)
+        ):
+            raise ValueError("depth_mismatch")
+        if len(questions) > (6, 6, 12, 18)[depth - 1]:
+            raise ValueError("depth_exceeded")
     if len(questions) * len(providers) * repeats > MAX_ATTEMPTS:
         raise ValueError("too_many_attempts")
 
@@ -125,9 +139,11 @@ def _sources(sources: list[dict]) -> list[dict]:
     return cleaned
 
 
-def normalize_answer(attempt: dict, result: dict) -> dict:
+def normalize_answer(
+    attempt: dict, result: dict, *, providers: tuple[str, ...] = PROVIDERS
+) -> dict:
     """Validate an operator entry or parser result without trusting its metadata."""
-    answer = validate_attempt(attempt)
+    answer = validate_attempt(attempt, providers=providers)
     if not isinstance(result, dict):
         raise ValueError("invalid_answer")  # noqa: TRY004 - reject malformed JSON consistently
     for field, value in answer.items():

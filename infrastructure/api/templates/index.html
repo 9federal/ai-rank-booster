@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>GeoLab · Видимость в ответах ИИ</title>
+  <title>GeoLab · AI visibility</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css">
   <script defer src="/static/app.js"></script>
@@ -34,34 +34,34 @@
       {% include "geolab-mark.html" %}
       GeoLab
     </div>
-    <span class="mast-caption">Видимость в ответах ИИ</span>
+    <span class="mast-caption">AI visibility</span>
     <span class="connection" id="connection" hidden></span>
     <button class="ghost mobile" id="toggle-nav" aria-controls="sidebar" aria-expanded="false" hidden>
-      <svg class="icon"><use href="#history"/></svg> История
+      <svg class="icon"><use href="#history"/></svg> History
     </button>
-    <button class="ghost" id="logout" hidden><svg class="icon"><use href="#exit"/></svg>Выйти</button>
+    <button class="ghost" id="logout" hidden><svg class="icon"><use href="#exit"/></svg>Sign out</button>
   </header>
-  <noscript>Для работы с замерами включите JavaScript в браузере.</noscript>
+  <noscript>Enable JavaScript to run and view audits.</noscript>
   <main>
-    <div id="loading" role="status">Подключаемся к GeoLab…</div>
+    <div id="loading" role="status">Connecting to GeoLab…</div>
     <section class="auth" id="auth" hidden>
       <div class="auth-card">
         <form id="login">
           {% if local %}
-          <a class="demo-link" lang="en" href="/demo">Run the English demo <span>Sample data · No key needed →</span></a>
+          <a class="demo-link" href="/demo">Run the demo <span>Sample data · No key needed →</span></a>
           {% endif %}
-          <h1>Вход в GeoLab</h1>
-          <p>Панель оператора доступна по ключу.</p>
-          <label for="secret">Ключ оператора</label>
+          <h1>Sign in to GeoLab</h1>
+          <p>Use your operator key to open the console.</p>
+          <label for="secret">Operator key</label>
           <div class="field">
             <svg class="icon"><use href="#key"/></svg>
-            <input id="secret" type="password" placeholder="Вставьте ключ" autocomplete="off" required>
-            <button type="button" class="ghost square" id="reveal" aria-label="Показать ключ" aria-pressed="false">
+            <input id="secret" type="password" placeholder="Paste your key" autocomplete="off" required>
+            <button type="button" class="ghost square" id="reveal" aria-label="Show key" aria-pressed="false">
               <svg class="icon"><use href="#show"/></svg>
             </button>
           </div>
-          <button type="submit" class="primary">Войти <svg class="icon"><use href="#arrow"/></svg></button>
-          <p class="login-hint" id="local-key" hidden>При обычном запуске на Mac скопируйте ключ из папки проекта
+          <button type="submit" class="primary">Sign in <svg class="icon"><use href="#arrow"/></svg></button>
+          <p class="login-hint" id="local-key" hidden>On a Mac with the default setup, run this command in the project folder to copy the key.
             <code>pbcopy &lt; runs/operator.key</code>
           </p>
         </form>
@@ -119,53 +119,85 @@
     </section>
     <div id="workspace" hidden>
       <aside id="sidebar">
-        <button id="new" class="primary"><svg class="icon"><use href="#plus"/></svg>Новый замер</button>
-        <button id="import"><svg class="icon"><use href="#upload"/></svg>Импорт JSON</button>
-        <div class="section-title"><h2>История</h2>
-          <button id="reload" aria-label="Обновить историю" title="Обновить историю" class="ghost square">
+        <button id="new" class="primary"><svg class="icon"><use href="#plus"/></svg>New audit</button>
+        <button id="import"><svg class="icon"><use href="#upload"/></svg>Import JSON</button>
+        <div class="section-title"><h2>History</h2>
+          <button id="reload" aria-label="Refresh history" title="Refresh history" class="ghost square">
             <svg class="icon"><use href="#refresh"/></svg>
           </button>
         </div>
-        <nav id="recent" aria-label="Последние замеры"></nav>
-        <section class="usage"><h2>Лимиты проекта</h2><div id="usage"></div></section>
+        <nav id="recent" aria-label="Recent audits"></nav>
+        <section class="usage"><h2>Project limits</h2><div id="usage"></div></section>
       </aside>
       <div id="content">
+        <section id="reports" hidden>
+          <h1>Audit reports</h1>
+          <p class="lead">Open a saved report from History or import a completed audit to review its evidence and share selected answers.</p>
+          <div class="panel">
+            <h2>Import a private report</h2>
+            <p>Use a GeoLab JSON export from the local console. This server stores reports and never runs live audits.</p>
+            <button type="button" class="primary" id="import-report"><svg class="icon"><use href="#upload"/></svg>Choose a report</button>
+          </div>
+        </section>
         <section id="create">
-          <h1>Новый замер</h1>
-          <p class="lead">Узнайте, как часто ИИ рекомендует ваш продукт и кого предлагает вместо него.</p>
+          <h1>New audit</h1>
+          <p class="lead">See how often AI services recommend your product and which alternatives they suggest.</p>
           <form id="start" class="panel">
-            <label for="url">Ссылка на товар или услугу</label>
+            <div class="section-title">
+              <label for="depth">Audit depth</label>
+              <button type="button" class="ghost" id="custom" aria-pressed="false" aria-controls="settings">Custom settings</button>
+            </div>
+            <input id="depth" type="range" min="0" max="14" step="1" value="0" list="depth-marks"
+              aria-describedby="estimate">
+            <datalist id="depth-marks"></datalist>
+            <div id="depth-scale" aria-hidden="true"></div>
+            <div class="depth-links" role="group" aria-label="Depth shortcuts">
+              <button type="button" data-depth="0">Demo</button>
+              <button type="button" data-depth="1">Quick</button>
+              <button type="button" data-depth="2">Repeat</button>
+              <button type="button" data-depth="3">Two jobs</button>
+              <button type="button" data-depth="4">Pilot</button>
+              <button type="button" data-depth="14">Research</button>
+            </div>
+            <div class="depth-plan" aria-live="polite" aria-atomic="true">
+              <div class="section-title">
+                <h2 id="depth-name"></h2>
+                <span id="depth-mode" class="badge mint"></span>
+              </div>
+              <div id="workload"></div>
+              <p id="estimate"></p>
+            </div>
+            <div id="settings" hidden>
+              <fieldset><legend>Services</legend><div class="row" id="providers"></div></fieldset>
+              <label>Runs per question
+                <select id="repeats">
+                  <option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option>
+                </select>
+              </label>
+            </div>
+            <label for="url">Product or service URL</label>
             <div class="url-line">
               <div class="field">
                 <svg class="icon"><use href="#link"/></svg>
                 <input id="url" type="url" placeholder="https://example.com/product" maxlength="2048"
                   inputmode="url" spellcheck="false" autocomplete="off" required>
               </div>
-              <button id="begin" class="primary">Начать замер <svg class="icon"><use href="#arrow"/></svg></button>
+              <button id="begin" class="primary"><span id="begin-label">Start audit</span><svg class="icon"><use href="#arrow"/></svg></button>
             </div>
-            <div id="settings">
-              <fieldset><legend>Сервисы</legend><div class="row" id="providers"></div></fieldset>
-              <label>Повторы
-                <select id="repeats">
-                  <option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option>
-                </select>
-              </label>
-            </div>
-            <p id="estimate" aria-live="polite"></p>
-            <p id="offline" hidden>Загрузка сайтов выключена. <span id="fetch-tip" hidden>Для своего URL запустите сервер с <code>GEOLAB_FETCH=1</code>.</span></p>
-            <p id="halted" hidden>Сетевые запросы остановлены. Доступны история и симуляция.</p>
+            <p id="offline" hidden>Website fetching is disabled. <span id="fetch-tip" hidden>To check your own URL, start the server with <code>GEOLAB_FETCH=1</code>.</span></p>
+            <p id="halted" hidden>Network requests have stopped. You can still view your history and run the demo.</p>
           </form>
           <section class="sample panel">
             <div class="sample-copy">
-              <span class="badge mint"><svg class="icon"><use href="#lab"/></svg>Симуляция</span>
-              <h2>Посмотрите пример замера</h2>
-              <p>Вечерний практикум Kursraum в Вене. Один вопрос и шесть попыток на вымышленных данных, без расхода кредитов.</p>
-              <button id="sample">Открыть пример <svg class="icon"><use href="#arrow"/></svg></button>
+              <span class="badge mint"><svg class="icon"><use href="#lab"/></svg>Demo · Fictional data</span>
+              <h2>Explore a sample audit</h2>
+              <p>See how three AI services respond to one question about evening workshops in Vienna. The example uses six simulated attempts and costs no credits.</p>
+              <button id="sample">Open example <svg class="icon"><use href="#arrow"/></svg></button>
             </div>
             <div class="preview" aria-hidden="true">
               <div class="preview-head"><strong>Kursraum</strong><svg class="icon"><use href="#chart"/></svg></div>
-              <span>Доля рекомендаций</span>
-              <div class="preview-score"><b>50%</b> <span>2 из 4 ответов</span></div>
+              <span>Recommendation rate</span>
+              <div class="preview-score"><b>50%</b> <span>2 of 4 answers</span></div>
               <div class="preview-grid">
                 <span>ChatGPT Search</span><i></i><i></i>
                 <span>Grok</span><i></i><i class="miss"></i>
@@ -181,7 +213,7 @@
   <dialog id="modal" aria-labelledby="modal-heading">
     <div class="section-title">
       <h2 id="modal-heading"></h2>
-      <button id="dismiss" class="ghost square" aria-label="Закрыть"><svg class="icon"><use href="#close"/></svg></button>
+      <button id="dismiss" class="ghost square" aria-label="Close"><svg class="icon"><use href="#close"/></svg></button>
     </div>
     <div id="modal-body"></div>
     <p id="modal-notice" role="alert" hidden></p>

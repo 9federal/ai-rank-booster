@@ -81,7 +81,7 @@ def generate(task: str, payload: object, *, timeout: float = 90) -> object:
             "-c",
             "model_auto_compact_token_limit=32000",
             "-c",
-            'model_reasoning_effort="low"',
+            'model_reasoning_effort="high"',
             "-c",
             'forced_login_method="chatgpt"',
             "-c",

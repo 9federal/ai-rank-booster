@@ -56,7 +56,7 @@ class ReportBoundaryTest(unittest.TestCase):
         for field, value in (
             ("features", ["19:00"]),
             ("price", "30 €"),
-            ("terms", "Запись"),
+            ("terms", "Booking required"),
         ):
             with self.subTest(field=field):
                 self.comparison[field] = value

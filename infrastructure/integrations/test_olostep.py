@@ -12,7 +12,7 @@ from infrastructure.integrations import olostep
 GPT = "chatgpt_search"
 AIO = "google_ai_overviews"
 FREE = {"allow_usage": True, "credits": 10, "active_subscription": {"id": "SUB_BASE"}}
-PROMPTS = ["Вечерние курсы ИИ? 18:00 + практика & кофе", "Workshops nearby?"]
+PROMPTS = ["Evening AI classes? 18:00 + practice & café", "Workshops nearby?"]
 QUERIES = [{"id": f"q{i}", "text": text} for i, text in enumerate(PROMPTS)]
 PARSER = {GPT: "@olostep/chatgpt-results", AIO: "@olostep/google-ai-overview-results"}
 BASE = {GPT: "https://chatgpt.com/?q=", AIO: "https://www.google.com/search?q="}
@@ -74,6 +74,36 @@ class OlostepTest(unittest.TestCase):
 
     def collect(self, provider=GPT, **kwargs):
         return olostep.collect(self.key, provider, "batch_1", items(provider), **kwargs)
+
+    def test_live_geo_list_id_and_legacy_id_have_to_agree(self):
+        page = rows(status="failed")
+        page["id"] = page.pop("batch_id")
+        page["object"] = "batch"
+        done = {**page, "status": "completed", "items": []}
+        self.respond(info(), done, page)
+        self.assertEqual([a["error_code"] for a in self.collect()], ["item_failed"] * 2)
+        for invalid in (
+            {**done, "batch_id": "wrong"},
+            {**done, "batch_id": "batch_1", "id": "wrong"},
+            {**done, "id": None},
+            {k: v for k, v in done.items() if k != "id"},
+        ):
+            self.respond(info(), invalid)
+            with self.assertRaisesRegex(ProviderPaused, "batch_mismatch"):
+                self.collect()
+
+    def test_minimum_balance_can_only_raise_the_batch_requirement(self):
+        for value in (True, -1, 0.5):
+            with self.assertRaisesRegex(ValueError, "invalid_minimum_credits"):
+                olostep.submit(self.key, GPT, items(), minimum_credits=value)
+        self.http.request.assert_not_called()
+        for minimum, balance in ((11, 10), (1, 9)):
+            self.respond({**FREE, "credits": balance})
+            with self.assertRaisesRegex(olostep.SubmissionBlocked, "quota_exceeded"):
+                olostep.submit(self.key, GPT, items(), minimum_credits=minimum)
+        self.assertEqual(
+            [call.args[0] for call in self.http.request.call_args_list], ["GET", "GET"]
+        )
 
     def test_submit_checks_free_balance_then_dispatches_once(self):
         self.assertEqual(olostep.credits(GPT, 12), 60)
@@ -293,6 +323,83 @@ class OlostepTest(unittest.TestCase):
         self.assertEqual(
             [x.args[0] for x in self.http.request.call_args_list], ["GET"] * 4
         )
+        self.respond(
+            info(), rows(), retrieve(answer_markdown="Second", web_searched=True)
+        )
+        recovered = self.collect(
+            saved_answers=({**saved[0], "origin": "olostep"},), on_answer=saved.append
+        )
+        self.assertEqual(recovered, saved)
+        self.assertEqual([a["text"] for a in saved], ["First", "Second"])
+        self.assertEqual(
+            [call.args for call in self.http.request.call_args_list[4:]],
+            [
+                ("GET", "/v1/batches/batch_1"),
+                ("GET", "/v1/batches/batch_1/items?status=completed"),
+                ("GET", "/v1/retrieve?retrieve_id=ret_1&formats=json"),
+            ],
+        )
+
+    def test_collection_revalidates_saved_items_before_new_retrieval_or_writes(self):
+        stored = {
+            **items()[1][0],
+            "origin": "olostep",
+            "text": "Saved",
+            "status": "ok",
+            "sources": [],
+        }
+        callback = Mock()
+        for invalid in (
+            (stored, stored),
+            ({**stored, "id": "missing"},),
+            ({**stored, "question_id": "wrong"},),
+            ({**stored, "provider": AIO},),
+            ({**stored, "repeat": 2},),
+            ({**stored, "origin": "manual"},),
+            ({**stored, "text": ""},),
+            ({**stored, "status": "error", "error_code": "item_failed"},),
+        ):
+            self.respond(info(), rows())
+            with self.assertRaisesRegex(ProviderPaused, "batch_mismatch"):
+                self.collect(saved_answers=invalid, on_answer=callback)
+        swapped = rows()
+        swapped["items"][0]["url"] = BASE[GPT] + quote(PROMPTS[0], safe="")
+        for messages in (
+            (info(), swapped),
+            (info(), rows(indices=[0]), rows(indices=[1], status="failed")),
+            (info(status="failed"),),
+            (info(), {**rows(), "id": "different_batch"}),
+        ):
+            self.respond(*messages)
+            with self.assertRaisesRegex(ProviderPaused, "batch_mismatch"):
+                self.collect(saved_answers=(stored,), on_answer=callback)
+        callback.assert_not_called()
+        self.assertTrue(
+            all("/retrieve?" not in c.args[1] for c in self.http.request.call_args_list)
+        )
+
+    def test_completed_failures_and_empty_overviews_are_immutable_too(self):
+        self.respond(
+            info(AIO),
+            rows(AIO, [0]),
+            rows(AIO, [1], "failed"),
+            retrieve(
+                answer_markdown="",
+                sources=[],
+                text_blocks=[],
+                organic_results=[{"link": "https://organic.example/"}],
+            ),
+        )
+        original = self.collect(AIO)
+        self.assertEqual([a["status"] for a in original], ["no_overview", "error"])
+        saved = tuple({**a, "origin": "olostep"} for a in reversed(original))
+        callback = Mock()
+        self.respond(info(AIO), rows(AIO, [0]), rows(AIO, [1], "failed"))
+        self.assertEqual(
+            self.collect(AIO, saved_answers=saved, on_answer=callback), original
+        )
+        callback.assert_not_called()
+        self.assertEqual(self.http.request.call_count, 7)
 
     def test_rejects_wrong_parser_duplicate_sources_and_prompt_swaps(self):
         duplicate = rows()

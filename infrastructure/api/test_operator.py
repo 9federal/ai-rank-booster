@@ -6,6 +6,7 @@ import secrets
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from werkzeug.serving import WSGIRequestHandler, make_server
 
@@ -60,7 +61,7 @@ class OperatorTests(unittest.TestCase):
         page.set_default_timeout(6000)
         page.goto(origin)
         page.fill("#secret", secret)
-        self.click("Войти")
+        self.click("Sign in")
         page.wait_for_selector("#workspace")
 
     def click(self, name):
@@ -68,6 +69,40 @@ class OperatorTests(unittest.TestCase):
 
     def tearDown(self):
         self.assertEqual(self.errors, [])
+
+    def test_planning_handoffs_and_deduplication(self):
+        from .test_planning import fetch, outputs
+
+        page = self.page
+        offers, jobs, prompts = outputs()
+        with patch.dict(sample.PAGES, {sample.URL: fetch(sample.URL)["text"]}):
+            page.fill("#url", sample.URL)
+            self.click("Start audit")
+            page.wait_for_selector(".handoff textarea")
+        for result, stage, expected in (
+            (offers, 4, offers),
+            (
+                jobs,
+                5,
+                {"company": offers["company"], "offers": offers["offers"], **jobs},
+            ),
+        ):
+            page.fill(".handoff textarea", json.dumps(result))
+            self.click("Continue")
+            with page.expect_download() as downloaded:
+                self.click(f"Download input for step {stage}")
+            self.assertEqual(json.loads(downloaded.value.path().read_bytes()), expected)
+        self.click("Review buyer jobs")
+        page.get_by_role("button", name="Download input for step 4").wait_for()
+        self.assertEqual(
+            json.loads(page.locator(".handoff textarea").input_value()), jobs
+        )
+        self.click("Continue")
+        page.get_by_role("button", name="Download input for step 5").wait_for()
+        page.fill(".handoff textarea", json.dumps(prompts))
+        self.click("Continue")
+        page.wait_for_selector(".slot.waiting")
+        self.assertEqual(page.locator(".slot.waiting").count(), 36)
 
     def test_judge_walkthrough_without_operator_access_or_javascript(self):
         offline = Path(__file__).resolve().parents[1] / "demo.html"
@@ -96,11 +131,21 @@ class OperatorTests(unittest.TestCase):
 
     def test_import_only_shares_selected_evidence_and_revokes_after_reload(self):
         page = self.page
-        self.click("Открыть пример")
+        self.assertEqual(page.locator("html").get_attribute("lang"), "en")
+        self.click("Open example")
         page.wait_for_selector(".score")
+        self.assertEqual(
+            page.locator(".score .sample-size").inner_text(),
+            "4 usable answers from 6 attempts",
+        )
+        self.assertEqual(page.locator(".scoreline strong").inner_text(), "50%")
+        self.assertEqual(
+            page.locator(".scoreline span").inner_text(),
+            "2 of 4 answers recommend Kursraum.",
+        )
         with page.expect_download() as downloaded:
             self.click("JSON")
-        self.click("Импорт JSON")
+        self.click("Import JSON")
         page.locator("#modal input").set_input_files(
             {
                 "name": "audit.json",
@@ -108,49 +153,53 @@ class OperatorTests(unittest.TestCase):
                 "buffer": downloaded.value.path().read_bytes(),
             }
         )
-        self.click("Импортировать")
-        page.wait_for_selector(".audit-head .badge:text('Импорт JSON')")
-        self.click("Поделиться")
+        self.click("Import")
+        page.wait_for_selector(".audit-head .badge:text('Imported audit')")
+        self.click("Share")
         first = page.locator(".share-choice input").first
         first.check()
-        self.click("Отозвать все ссылки")
-        self.click("Отмена")
+        self.assertEqual(
+            page.locator("#modal .note").inner_text(),
+            "1 answer selected · 0 suggested changes",
+        )
+        self.click("Revoke all links")
+        self.click("Cancel")
         self.assertTrue(first.is_checked())
         with page.expect_download() as exported:
-            self.click("Скачать HTML")
-        self.click("Создать ссылку на 1 час")
+            self.click("Download HTML")
+        self.click("Create a 1-hour link")
         link = page.locator("#modal-body a").get_attribute("href")
         public = page.request.get(link)
         self.assertEqual(public.status, 200)
         for html in (public.text(), exported.value.path().read_text(encoding="utf-8")):
             self.assertIn(sample.reply({"id": "a1"})(sample.QUESTION)["text"], html)
             self.assertNotIn(sample.reply({"id": "a2"})(sample.QUESTION)["text"], html)
-        self.click("Другие варианты и скачивание")
+        self.click("More sharing and download options")
         self.assertTrue(first.is_checked())
         page.reload()
         page.locator(".history-item").first.click()
-        self.click("Поделиться")
-        self.click("Отозвать все ссылки")
-        self.click("Отозвать все ссылки")
+        self.click("Share")
+        self.click("Revoke all links")
+        self.click("Revoke all links")
         page.wait_for_selector("#modal", state="hidden")
         self.assertEqual(page.request.get(link).status, 404)
-        self.click("Выйти")
+        self.click("Sign out")
         page.wait_for_selector("#auth")
         self.assertTrue(page.evaluate("!sessionStorage.getItem('geolab.session')"))
 
     def test_late_answer_preserves_next_draft_and_resume_keeps_evidence(self):
         page = self.page
         page.fill("#url", sample.URL)
-        self.click("Начать замер")
+        self.click("Start audit")
         with page.expect_download() as downloaded:
-            self.click("Скачать вход для этапа 3")
+            self.click("Download input for step 3")
         self.assertTrue(downloaded.value.suggested_filename.endswith("-step3.json"))
         self.assertEqual(
             json.loads(downloaded.value.path().read_bytes()),
             {"url": sample.URL, "page_text": sample.PAGES[sample.URL]},
         )
         page.fill(".handoff textarea", json.dumps(sample.plan(None, None)))
-        self.click("Продолжить")
+        self.click("Continue")
         pending = []
         page.route("**/answers/a1", pending.append)
         page.locator(".slot.waiting").first.click()
@@ -158,18 +207,18 @@ class OperatorTests(unittest.TestCase):
         editor = page.locator("#modal textarea").first
         editor.fill(text)
         with page.expect_request("**/answers/a1"):
-            self.click("Сохранить ответ")
-        self.click("Закрыть")
+            self.click("Save answer")
+        self.click("Close")
         page.locator(".slot.waiting").nth(1).click()
-        editor.fill("Черновик")
+        editor.fill("Draft")
         pending[0].continue_()
         page.wait_for_selector(".slot.ok")
         self.assertTrue(editor.is_visible())
-        self.assertEqual(editor.input_value(), "Черновик")
-        self.click("Закрыть")
-        self.click("Остановить")
-        self.click("Остановить замер")
-        self.click("Продолжить вручную")
+        self.assertEqual(editor.input_value(), "Draft")
+        self.click("Close")
+        self.click("Stop")
+        self.click("Stop audit")
+        self.click("Resume manually")
         page.locator("#modal .primary").click()
         page.wait_for_selector(".slot.waiting:enabled")
         self.assertEqual(page.locator(".slot.waiting").count(), 5)

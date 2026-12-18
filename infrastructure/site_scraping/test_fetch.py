@@ -106,14 +106,14 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(self.run_page(*chain)["error_code"], "redirect_limit")
 
     def test_extracts_content_without_running_scripts(self):
-        html = """<title>Цены</title><style>body {}</style><meta charset=windows-1251>
+        html = """<title>Prices</title><style>body {}</style><meta charset=windows-1251>
         <input hidden><div hidden><div>hidden</div>ignored</div>
-        <h1>План &amp; цена</h1><p>от <b>10</b> руб.</p><script>doSomething()</script>
+        <h1>Plan &amp; price</h1><p>From <b>€10</b> a day</p><script>doSomething()</script>
         <p aria-hidden="true">ignore</p><p style="display: none">ignore</p>"""
         result = self.run_page(
             reply(gzip.compress(html.encode("cp1251")), b"Content-Encoding: gzip\r\n")
         )
-        self.assertEqual(result["text"], "Цены\nПлан & цена\nот 10 руб.")
+        self.assertEqual(result["text"], "Prices\nPlan & price\nFrom €10 a day")
 
     def test_transfer_limits_and_content_validation(self):
         too_big = b"x" * (_worker.MAX_BYTES + 1)
@@ -139,10 +139,14 @@ class FetchTests(unittest.TestCase):
             self.run_page(reply(body, b"Transfer-Encoding: chunked\r\n"))["text"],
             "hello",
         )
-        self.assertEqual(
-            len(self.run_page(reply(b"a" * 50_000, mime=b"text/plain"))["text"]),
-            MAX_TEXT,
-        )
+
+    def test_truncation_flag_depends_on_actual_size_not_a_marker_in_page_data(self):
+        marker = b"\n[GeoLab: page text truncated]"
+        exact = b"a" * (MAX_TEXT - len(marker)) + marker
+        full = self.run_page(reply(exact, mime=b"text/plain"))
+        self.assertEqual(full, {"status": "ok", "text": exact.decode(), "url": URL})
+        clipped = self.run_page(reply(b"a" * (MAX_TEXT + 1), mime=b"text/plain"))
+        self.assertEqual(clipped, {**full, "truncated": True})
 
     def test_tls_and_network_errors_are_redacted(self):
         for error, code in [

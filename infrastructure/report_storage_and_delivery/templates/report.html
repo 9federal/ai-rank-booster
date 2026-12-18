@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,7 +12,7 @@
   {% else %}
   <link rel="stylesheet" href="{{ url_for('delivery.static', filename='report.css') }}">
   {% endif %}
-  <title>{{ snapshot.brand }} · Видимость в ответах ИИ · GeoLab</title>
+  <title>{{ snapshot.brand }} · AI visibility · GeoLab</title>
 </head>
 <body>
 {% set report = snapshot.report %}
@@ -21,7 +21,7 @@
 {% set names = {'chatgpt_search': 'ChatGPT Search', 'grok': 'Grok', 'google_ai_overviews': 'Google AI Overviews'} %}
 {% macro percent(count) -%}
   {%- if coverage.ok -%}
-    {{ ('%.1f' | format(count * 100 / coverage.ok)).removesuffix('.0').replace('.', ',') }}%
+    {{ ('%.1f' | format(count * 100 / coverage.ok)).removesuffix('.0') }}%
   {%- else -%}
     —
   {%- endif -%}
@@ -36,9 +36,9 @@
 <div class="sheet">
   <header class="masthead">
     <strong class="logo">{% include "geolab-mark.html" %}GeoLab</strong>
-    {% if snapshot.synthetic %}<span class="badge">Учебный пример · Данные вымышлены</span>{% endif %}
-    {% if snapshot.imported %}<span class="badge">Импортированный замер</span>{% endif %}
-    <span class="caption">Видимость в ответах ИИ</span>
+    {% if snapshot.synthetic %}<span class="badge">Demo · Fictional data</span>{% endif %}
+    {% if snapshot.imported %}<span class="badge">Imported audit</span>{% endif %}
+    <span class="caption">AI visibility</span>
   </header>
   <main>
     <div class="summary">
@@ -48,47 +48,47 @@
         {% if snapshot.url %}{{ external(snapshot.url, snapshot.url) }}{% endif %}
       </div>
       <div class="score">
-        <p class="caption">Доля рекомендаций</p>
+        <p class="caption">Recommendation rate</p>
         <strong>{{ percent(client.recommended) }}</strong>
-        <p>{% if coverage.ok %}Рекомендации в {{ client.recommended }} из {{ coverage.ok }} ответов{% else %}Нет ответов для расчёта{% endif %}</p>
+        <p>{% if coverage.ok %}Recommended in {{ client.recommended }} of {{ coverage.ok }} usable {{ 'answer' if coverage.ok == 1 else 'answers' }}{% else %}No usable answers{% endif %}</p>
       </div>
     </div>
 
-    <aside class="sample" aria-label="Объём выборки">
+    <aside class="sample" aria-label="Coverage">
       <div>
-        {% if snapshot.status == 'partial' %}<span class="warning">Неполный замер</span>{% endif %}
-        <strong>В расчёте {{ coverage.ok }} из {{ coverage.planned }} попыток</strong>
+        {% if snapshot.status == 'partial' %}<span class="warning">Partial results</span>{% endif %}
+        <strong>{{ coverage.ok }} usable {{ 'answer' if coverage.ok == 1 else 'answers' }} from {{ coverage.planned }} {{ 'attempt' if coverage.planned == 1 else 'attempts' }}</strong>
       </div>
-      <p>Ошибки <b>{{ coverage.error }}</b><span aria-hidden="true"> · </span>Без ИИ-обзора <b>{{ coverage.no_overview }}</b></p>
+      <p>Errors <b>{{ coverage.error }}</b><span aria-hidden="true"> · </span>No AI Overview <b>{{ coverage.no_overview }}</b></p>
     </aside>
 
     <section aria-labelledby="signals">
-      <h2 id="signals">Кого рекомендуют сервисы</h2>
-      <p class="note">Каждый ответ даёт бренду не более одного зачёта по каждому признаку.</p>
+      <h2 id="signals">Who gets recommended?</h2>
+      <p class="note">Each answer can count once per brand for each metric.</p>
       <div class="metrics">
         {% for metric in report.metrics %}
           <article class="metric{% if loop.first %} client{% endif %}">
-            <h3>{{ metric.brand }}{% if loop.first %}<span class="caption">Ваш продукт</span>{% endif %}</h3>
+            <h3>{{ metric.brand }}{% if loop.first %}<span class="caption">Your brand</span>{% endif %}</h3>
             <div class="bar">
               <strong>{{ percent(metric.recommended) }}</strong>
               {% if coverage.ok %}
-                <meter min="0" max="{{ coverage.ok }}" value="{{ metric.recommended }}" aria-label="Доля рекомендаций {{ metric.brand }}"></meter>
+                <meter min="0" max="{{ coverage.ok }}" value="{{ metric.recommended }}" aria-label="{{ metric.brand }} recommendation rate"></meter>
               {% endif %}
             </div>
             <dl class="counts">
-              {% for label, value in [('Упомянут', metric.mentioned), ('Рекомендован', metric.recommended), ('На первом месте', metric.first), ('Ссылка на сайт', metric.cited)] %}
+              {% for label, value in [('Mentioned', metric.mentioned), ('Recommended', metric.recommended), ('First pick', metric.first), ('Cited', metric.cited)] %}
               <div><dt>{{ label }}</dt><dd>{{ value if value is not none else '—' }}</dd></div>
               {% endfor %}
             </dl>
           </article>
         {% endfor %}
       </div>
-      <p class="note">На первом месте — первый рекомендованный вариант. Ссылка сама по себе не означает рекомендацию. Тире означает, что данных нет.</p>
+      <p class="note">First pick means the first option the service recommends. A link alone does not count as a recommendation. A dash means data is unavailable.</p>
     </section>
 
     {% if report.actions %}
     <section aria-labelledby="actions">
-      <h2 id="actions">Что можно изменить</h2>
+      <h2 id="actions">What to change</h2>
       {% for action in report.actions %}
         <article class="action">
           <div class="index" aria-hidden="true">{{ '%02d' | format(loop.index) }}</div>
@@ -96,29 +96,29 @@
             <h3>{{ action.action }}</h3>
             <p>{{ action.observation }}</p>
             {% if action.target_url %}{{ external(action.target_url, action.target_url) }}{% endif %}
-            <div class="refs" aria-label="Основания для рекомендации">
-              {% for ref in action.answer_ids %}<a href="#answer-{{ ref }}">Ответ {{ ref }}</a>{% endfor %}
+            <div class="refs" aria-label="Supporting evidence">
+              {% for ref in action.answer_ids %}<a href="#answer-{{ ref }}">Answer {{ ref }}</a>{% endfor %}
             </div>
           </div>
         </article>
       {% endfor %}
-      <p class="note">Эффект правок можно оценить повторным замером с теми же вопросами.</p>
+      <p class="note">After editing the page, run the audit again with the same questions to compare results.</p>
     </section>
     {% endif %}
 
     {% if report.comparison %}
     <section aria-labelledby="rivals">
-      <h2 id="rivals">Альтернативы из ответов</h2>
-      <p class="note">Условия взяты со страниц альтернатив. Они не влияют на долю рекомендаций.</p>
+      <h2 id="rivals">Competitor offers</h2>
+      <p class="note">These details come from the websites of competitors named in the answers. They do not affect recommendation rates.</p>
       <table class="comparison" aria-labelledby="rivals">
-        <thead><tr><th>Название</th><th>Предложение</th><th>Цена</th><th>Условия</th></tr></thead>
+        <thead><tr><th>Name</th><th>Features</th><th>Price</th><th>Terms</th></tr></thead>
         <tbody>
           {% for item in report.comparison %}
           <tr>
             <th scope="row">{{ external(item.url, item.name) }}</th>
-            <td data-label="Предложение">{{ item.features | join(' · ') or '—' }}</td>
-            <td data-label="Цена">{{ item.price or '—' }}</td>
-            <td data-label="Условия">{{ item.terms or '—' }}</td>
+            <td data-label="Features">{{ item.features | join(' · ') or '—' }}</td>
+            <td data-label="Price">{{ item.price or '—' }}</td>
+            <td data-label="Terms">{{ item.terms or '—' }}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -127,25 +127,26 @@
     {% endif %}
 
     <section aria-labelledby="evidence">
-      <h2 id="evidence">Вопросы и ответы</h2>
+      <h2 id="evidence">Questions and AI answers</h2>
       {% if snapshot.answers %}
-        <p class="note">Здесь показано {{ snapshot.answers | length }} из {{ coverage.planned }} попыток. Показатели рассчитаны по всем содержательным ответам.</p>
+        <p class="note">Showing {{ snapshot.answers | length }} of {{ coverage.planned }} {{ 'attempt' if coverage.planned == 1 else 'attempts' }}. The metrics include all usable answers.</p>
         {% for question in snapshot.questions %}
         <div class="question">
-          <h3>{{ question.text }}</h3>
+          <h3 class="quote">{{ question.text }}</h3>
           <div>
             {% for answer in snapshot.answers if answer.question_id == question.id %}
             <article class="answer" id="answer-{{ answer.id }}" tabindex="-1">
               <header>
                 <h4>{{ names[answer.provider] }}</h4>
-                <span>Повтор {{ answer.repeat }} · {{ answer.id }}</span>
+                <span>Run {{ answer.repeat }} · {{ answer.id }}</span>
               </header>
-              {% if answer.origin == 'manual' %}<p class="origin">Введено оператором</p>{% endif %}
-              {% if answer.origin == 'olostep' %}<p class="origin">Через Olostep</p>{% endif %}
+              {% if answer.origin == 'manual' %}<p class="origin">Entered manually · Request submission unverified</p>{% endif %}
+              {% if answer.origin == 'olostep' %}<p class="origin">Via Olostep{% if snapshot.imported %} · Source reported in the import{% endif %}</p>{% endif %}
+              {% if answer.origin == 'grok_api' %}<p class="origin">Via Grok API{% if answer.status == 'ok' %} · Web search{% endif %}{% if snapshot.imported %} · Source reported in the import{% endif %}</p>{% endif %}
               {% if answer.status == 'ok' %}
                 <p class="quote">{{ answer.text }}</p>
                 {% if answer.sources %}
-                  <ul aria-label="Источники ответа">
+                  <ul aria-label="Citations">
                     {% for source in answer.sources %}
                       <li>{{ external(source.url, source.title) }}
                         {% if source.title %}<span>{{ source.url.split('/')[2] }}</span>{% endif %}
@@ -154,9 +155,9 @@
                   </ul>
                 {% endif %}
               {% elif answer.status == 'no_overview' %}
-                <p class="note">Сервис не показал ИИ-обзор.</p>
+                <p class="note">No AI Overview appeared.</p>
               {% else %}
-                <p class="note">Ответ не получен из-за ошибки.</p>
+                <p class="note">An error prevented the service from returning an answer.</p>
               {% endif %}
             </article>
             {% endfor %}
@@ -164,13 +165,13 @@
         </div>
         {% endfor %}
       {% else %}
-        <p class="note">Владелец опубликовал только сводные результаты.</p>
+        <p class="note">The owner shared only the summary.</p>
       {% endif %}
     </section>
   </main>
   <footer>
     <strong>GeoLab</strong>
-    <p>Доли описывают только этот набор вопросов и сервисов. Это не оценка доли рынка.</p>
+    <p>These rates apply only to the questions and services in this audit. They do not measure market share.</p>
   </footer>
 </div>
 </body>

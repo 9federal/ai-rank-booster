@@ -15,6 +15,7 @@ from flask import Blueprint, render_template
 from markupsafe import Markup
 
 from infrastructure.ai_queries import validate_attempt
+from infrastructure.answer_storage import attempt_log
 from infrastructure.url_intake import normalize_url
 
 blueprint = Blueprint(
@@ -60,9 +61,9 @@ def _text(value: str) -> str:
     def scrub(match):
         full = match.group()
         link = full.rstrip(").,;!")
-        return (_public_url(link) or "[ссылка скрыта]") + full[len(link) :]
+        return (_public_url(link) or "[link removed]") + full[len(link) :]
 
-    return _SECRET.sub("[скрыто]", _INLINE_URL.sub(scrub, value))
+    return _SECRET.sub("[redacted]", _INLINE_URL.sub(scrub, value))
 
 
 def _counts(record, *keys):
@@ -95,7 +96,7 @@ def _metrics(rows, brand):
 
 def _answer(row):
     public = validate_attempt(row)
-    if row.get("origin") in ("manual", "olostep"):
+    if row.get("origin") in ("manual", "olostep", "grok_api"):
         public["origin"] = row["origin"]
     status = row["status"]
     if status not in ("ok", "error", "no_overview"):
@@ -119,14 +120,17 @@ def _project(audit, selected):
     answers = [_answer(a) for a in audit["answers"] if a["id"] in selected]
     if len(answers) != len(selected) or {a["id"] for a in answers} != selected:
         raise ValueError("unknown_answer")
-    question_ids = {a["question_id"] for a in answers}
-    questions = [
-        {"id": q["id"], "text": _text(q["text"])}
-        for q in plan["questions"]
-        if q["id"] in question_ids
-    ]
-    if {q["id"] for q in questions} != question_ids:
-        raise ValueError("missing_question")
+    # Report examples come from the frozen survey inputs. Never publish the
+    # private log itself, or a fresh rendering of a potentially modified plan.
+    texts = {}
+    if selected:
+        for entry in attempt_log(audit):
+            if entry["id"] not in selected:
+                continue
+            qid = entry["question_id"]
+            if texts.setdefault(qid, entry["text"]) != entry["text"]:
+                raise ValueError("conflicting_question_text")
+    questions = [{"id": qid, "text": _text(text)} for qid, text in texts.items()]
 
     allowed = {a["id"] for a in answers if a["status"] == "ok"}
     actions = []

@@ -60,6 +60,7 @@ _IMMUTABLE = {
     "created_at",
     "updated_at",
     "answers",
+    "attempt_log",
     "imported_from",
 }
 
@@ -84,6 +85,10 @@ def can_resume(row: dict) -> bool:
     return (
         row.get("status") == "paused"
         and row.get("error_code") in _RESUMABLE
+        and all(
+            call.get("state") == "received"
+            for call in row.get("grok_dispatches", {}).values()
+        )
         and isinstance(batches, dict)
         and all(
             isinstance(batch, dict) and batch.get("state") in ("submitted", "received")
@@ -138,6 +143,27 @@ def _patch(execute, audit_id, row, fields):
     if fields.keys() & _IMMUTABLE:
         raise ValueError("use the dedicated operation for immutable audit fields")
     metadata = json.loads(row["metadata"])
+    if "cloud_fence" in fields and fields["cloud_fence"] != metadata.get("cloud_fence"):
+        # A previous cloud worker must not spend quota or overwrite a newer claim.
+        raise Stopped()
+    if "attempts" in metadata:
+        # A retry cannot rewrite the plan, its links or an existing attempt.
+        # The only upgrade fills in the missing text of old v1 schedules.
+        for key in ("plan", "attempts"):
+            if key not in fields or _encode(fields[key]) == _encode(metadata.get(key)):
+                continue
+            if key == "attempts" and "plan" in metadata:
+                upgraded = answer_storage.freeze_attempts(
+                    metadata["plan"]["questions"], metadata["attempts"]
+                )
+                if _encode(fields[key]) == _encode(upgraded):
+                    continue
+            raise Conflict("attempt plan is immutable")
+    elif "attempts" in fields and any("question_text" in a for a in fields["attempts"]):
+        plan = fields.get("plan", metadata.get("plan", {}))
+        fields["attempts"] = answer_storage.freeze_attempts(
+            plan.get("questions", []), fields["attempts"]
+        )
     status = fields.pop("status", row["status"])
     stage = fields.pop("stage", row["stage"])
     error_code = fields.pop("error_code", row["error_code"])
@@ -151,7 +177,8 @@ def _patch(execute, audit_id, row, fields):
 
 def _state(execute, audit_id):
     return execute(
-        "SELECT status, error_code FROM geolab_audits WHERE audit_id = ?", (audit_id,)
+        "SELECT status, error_code, mode, metadata FROM geolab_audits WHERE audit_id = ?",
+        (audit_id,),
     ).fetchone()
 
 
@@ -168,14 +195,16 @@ def _running(execute, audit_id):
 
 def _dispatching(execute, audit_id, group):
     row = execute(
-        """SELECT metadata FROM geolab_audits
+        """SELECT metadata, error_code FROM geolab_audits
            WHERE audit_id = ? AND (status = 'running'
-           OR (status = 'paused' AND error_code = 'operator_stop'))""",
+           OR (status = 'paused' AND error_code IN ('operator_stop','live_stopped')))""",
         (audit_id,),
     ).fetchone()
     if not row:
         raise Stopped()
     metadata = json.loads(row["metadata"])
+    if row["error_code"] == "live_stopped" and "cloud_fence" not in metadata:
+        raise Stopped()
     batches = metadata.get("batches")
     batch = batches.get(group) if isinstance(batches, dict) else None
     if (
@@ -238,56 +267,72 @@ class Store:
         if not audit.keys() >= set(fields) or not isinstance(audit["answers"], list):
             raise ValueError("expected a normalized audit")
         inputs = {field: audit[field] for field in fields}
+        if any("question_text" in a for a in inputs["attempts"]):
+            inputs["attempts"] = answer_storage.freeze_attempts(
+                inputs["plan"]["questions"], inputs["attempts"]
+            )
         inputs["imported_from"] = audit["audit_id"]
         return self._insert_audit(key, inputs)
 
     def _insert_audit(self, key: str, inputs: dict) -> dict:
+        with self._db.transaction(write=True) as execute:
+            return self._insert_in(execute, key, inputs)
+
+    @staticmethod
+    def _insert_in(execute, key: str, inputs: dict) -> dict:
+        """Share a transaction with the cloud admission check and owner binding."""
         if not isinstance(key, str) or not key.strip():
             raise ValueError("idempotency key required")
         fingerprint = _digest(key)
         imported = "imported_from" in inputs
-        with self._db.transaction(write=True) as execute:
-            row = execute(
-                "SELECT audit_id FROM geolab_audits WHERE request_hash = ?",
-                (fingerprint,),
-            ).fetchone()
-            if row:
-                prior = _get(execute, row["audit_id"])
-                if imported != ("imported_from" in prior) or _encode(inputs) != _encode(
-                    {field: prior[field] for field in inputs}
-                ):
-                    raise Conflict("idempotency key reused with different input")
-                return prior
+        row = execute(
+            "SELECT audit_id FROM geolab_audits WHERE request_hash = ?",
+            (fingerprint,),
+        ).fetchone()
+        if row:
+            prior = _get(execute, row["audit_id"])
+            if imported != ("imported_from" in prior):
+                raise Conflict("idempotency key reused with different input")
+            previous = {field: prior[field] for field in inputs}
+            if imported and any("question_text" in a for a in inputs["attempts"]):
+                # A retry of a pre-upgrade v1 import has the same inputs.
+                # Compare using its own plan without rewriting past evidence.
+                previous["attempts"] = answer_storage.freeze_attempts(
+                    previous["plan"]["questions"], previous["attempts"]
+                )
+            if _encode(inputs) != _encode(previous):
+                raise Conflict("idempotency key reused with different input")
+            return prior
 
-            audit_id = secrets.token_urlsafe(16)
-            metadata = {}
-            if imported:
-                metadata = {field: inputs[field] for field in _IMPORT_METADATA}
-                metadata["imported_from"] = inputs["imported_from"]
-            execute(
-                """INSERT INTO geolab_audits
-                   (audit_id, request_hash, url, config, mode, status, stage,
-                    created_ns, updated_at, metadata)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    audit_id,
-                    fingerprint,
-                    inputs["url"],
-                    _encode(inputs["config"]),
-                    inputs["mode"],
-                    inputs.get("status", "queued"),
-                    "14" if imported else "1",
-                    time.time_ns(),
-                    _now(),
-                    _encode(metadata),
-                ),
-            )
-            for answer in inputs.get("answers", []):
-                answer_storage.append_answer(execute, audit_id, answer)
-            saved = _get(execute, audit_id)
-            if imported and len(saved["answers"]) != len(inputs["answers"]):
-                raise Conflict("duplicate answer in import")
-            return saved
+        audit_id = secrets.token_urlsafe(16)
+        metadata = {}
+        if imported:
+            metadata = {field: inputs[field] for field in _IMPORT_METADATA}
+            metadata["imported_from"] = inputs["imported_from"]
+        execute(
+            """INSERT INTO geolab_audits
+               (audit_id, request_hash, url, config, mode, status, stage,
+                created_ns, updated_at, metadata)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                audit_id,
+                fingerprint,
+                inputs["url"],
+                _encode(inputs["config"]),
+                inputs["mode"],
+                inputs.get("status", "queued"),
+                "14" if imported else "1",
+                time.time_ns(),
+                _now(),
+                _encode(metadata),
+            ),
+        )
+        for answer in inputs.get("answers", []):
+            answer_storage.append_answer(execute, audit_id, answer)
+        saved = _get(execute, audit_id)
+        if imported and len(saved["answers"]) != len(inputs["answers"]):
+            raise Conflict("duplicate answer in import")
+        return saved
 
     def get(self, audit_id: str) -> dict | None:
         with self._db.transaction() as execute:
@@ -320,6 +365,36 @@ class Store:
             )
             return _get(execute, audit_id)
 
+    def claim_cloud(self, audit_id: str, now: int) -> dict | None:
+        """Claim only the judge-selected run. The caller owns the worker lock."""
+        with self._db.transaction(write=True) as execute:
+            row = execute(
+                """SELECT status, error_code, metadata FROM geolab_audits
+                   WHERE audit_id = ? AND mode = 'manual'
+                   AND (status IN ('queued', 'running') OR
+                        (status = 'paused' AND error_code IN ('cloud_poll', 'interrupted')))
+                   AND NOT EXISTS (SELECT 1 FROM geolab_audits
+                                   WHERE status = 'running' AND audit_id <> ?)""",
+                (audit_id, audit_id),
+            ).fetchone()
+            if not row:
+                return None
+            metadata = json.loads(row["metadata"])
+            if row["status"] == "queued":
+                if metadata:
+                    return None  # Never take over a requeued operator command.
+            elif "cloud_fence" not in metadata:
+                return None
+            if row["error_code"] == "cloud_poll" and metadata["cloud_poll_at"] > now:
+                return None
+            metadata["cloud_fence"] = metadata.get("cloud_fence", 0) + 1
+            execute(
+                """UPDATE geolab_audits SET status = 'running', error_code = NULL,
+                   metadata = ?, updated_at = ? WHERE audit_id = ?""",
+                (_encode(metadata), _now(), audit_id),
+            )
+            return _get(execute, audit_id)
+
     def update(self, audit_id: str, **fields) -> None:
         with self._db.transaction(write=True) as execute:
             row = _running(execute, audit_id)
@@ -348,19 +423,24 @@ class Store:
                 raise Stopped()
             paused = row["status"] == "paused"
             manual = paused and row["error_code"] == "awaiting_answers"
-            stopped = paused and row["error_code"] == "operator_stop"
+            metadata = json.loads(row["metadata"])
+            stopped = paused and (
+                row["error_code"] == "operator_stop"
+                or (row["error_code"] == "live_stopped" and "cloud_fence" in metadata)
+            )
             if requeue_when_complete and not manual:
                 raise Conflict("audit no longer accepting manual answers")
             if not (row["status"] == "running" or manual or (stopped and in_flight)):
                 raise Stopped()
-            if requeue_when_complete:
-                data = execute(
-                    "SELECT metadata FROM geolab_audits WHERE audit_id = ?", (audit_id,)
-                ).fetchone()
-                metadata = json.loads(data["metadata"])
-                group = f"{answer.get('provider')}:{answer.get('repeat')}"
-                if group in metadata.get("batches", {}):
-                    raise Conflict("attempt assigned to a provider batch")
+            group = f"{answer.get('provider')}:{answer.get('repeat')}"
+            if answer.get("id") in metadata.get("grok_dispatches", {}):
+                raise Conflict("attempt assigned to Grok")
+            batch = metadata.get("batches", {}).get(group)
+            if requeue_when_complete and batch is not None:
+                raise Conflict("attempt assigned to a provider batch")
+            attempts = metadata.get("attempts", [])
+            if attempts and "question_text" in attempts[0]:
+                answer_storage.check_observation(attempts, answer, row["mode"], batch)
             answer_storage.append_answer(execute, audit_id, answer)
             if requeue_when_complete and answer_storage.all_received(
                 execute, audit_id, metadata.get("attempts", [])
@@ -376,6 +456,45 @@ class Store:
                 (_now(), audit_id),
             )
             return False
+
+    def finish_grok(
+        self, audit_id, attempt_id, *, answer=None, blocked=None, unknown=None
+    ):
+        """Complete a reserved call atomically, including after an operator stop."""
+        if sum(x is not None for x in (answer, blocked, unknown)) != 1:
+            raise ValueError("invalid_dispatch")
+        with self._db.transaction(write=True) as execute:
+            row = _state(execute, audit_id)
+            if not row or not (
+                row["status"] == "running"
+                or (row["status"] == "paused" and row["error_code"] == "operator_stop")
+            ):
+                raise Stopped()
+            metadata = json.loads(row["metadata"])
+            calls = metadata.get("grok_dispatches", {})
+            if calls.get(attempt_id, {}).get("state") != "sending":
+                raise Conflict("missing Grok reservation")
+            if blocked:
+                if not rate_limits.release_preflight(
+                    execute, audit_id, 1, len(calls), kind="grok"
+                ):
+                    raise Conflict("missing Grok quota")
+                del calls[attempt_id]
+            elif unknown:
+                calls[attempt_id]["state"] = "unknown"
+            else:
+                if answer.get("id") != attempt_id or answer.get("provider") != "grok":
+                    raise Conflict("wrong Grok slot")
+                answer_storage.check_observation(
+                    metadata["attempts"], answer, row["mode"], None, grok=True
+                )
+                answer_storage.append_answer(execute, audit_id, answer)
+                calls[attempt_id]["state"] = "received"
+            metadata["grok_error"] = blocked or unknown
+            execute(
+                "UPDATE geolab_audits SET metadata = ?, updated_at = ? WHERE audit_id = ?",
+                (_encode(metadata), _now(), audit_id),
+            )
 
     def record_batch_receipt(self, audit_id: str, group: str, batch_id: str) -> None:
         """Keep the upstream receipt even when the operator stopped an in-flight POST."""
@@ -403,9 +522,46 @@ class Store:
             metadata["batch_error"] = reason
             _finish_dispatch(execute, audit_id, metadata)
 
+    def pause_unreserved_plan(self, audit_id: str) -> bool:
+        """Return a linked plan to manual review after a failed survey reservation."""
+        with self._db.transaction(write=True) as execute:
+            row = _running(execute, audit_id)
+            metadata = json.loads(row["metadata"])
+            if (
+                row["stage"] != "6"
+                or "offers" not in metadata.get("plan", {})
+                or "attempts" in metadata
+                or execute(
+                    """SELECT 1 FROM geolab_reservations
+                       WHERE audit_id = ? AND kind IN ('survey', 'olostep', 'grok')""",
+                    (audit_id,),
+                ).fetchone()
+                or execute(
+                    "SELECT 1 FROM geolab_answers WHERE audit_id = ?", (audit_id,)
+                ).fetchone()
+            ):
+                return False
+            staged = "extraction" in metadata and "jtbd" in metadata
+            del metadata["plan"]
+            metadata.update(manual_planning=True, planning_error="quota_survey")
+            execute(
+                """UPDATE geolab_audits SET status = 'paused', stage = ?, error_code = ?,
+                   metadata = ?, updated_at = ? WHERE audit_id = ?""",
+                (
+                    "5" if staged else "3-5",
+                    "awaiting_prompts" if staged else "awaiting_plan",
+                    _encode(metadata),
+                    _now(),
+                    audit_id,
+                ),
+            )
+            return True
+
     def requeue(self, audit_id: str, *, expected="awaiting_answers", **fields) -> bool:
         if expected not in {
             "awaiting_plan",
+            "awaiting_jobs",
+            "awaiting_prompts",
             "awaiting_answers",
             "awaiting_competitors",
             "awaiting_report",
@@ -452,6 +608,7 @@ class Store:
                     "status": "queued",
                     "error_code": None,
                     "batch_job": None,
+                    "grok_job": None,
                     "manual_steps": True,
                 },
             )

@@ -81,7 +81,7 @@ class TransferTest(ApiCase):
         self.assertEqual(res.status_code, 200)
         html = res.json["html"]
         self.assertIn("Content-Security-Policy", html)
-        self.assertIn("Импортированный замер", html)
+        self.assertIn("Imported audit", html)
         self.assertIn("<style>", html)
         self.assertNotIn("<script", html)
         self.assertIn(self.payload["answers"][1]["text"], html)

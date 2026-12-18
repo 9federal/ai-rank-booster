@@ -15,12 +15,13 @@ from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 
 from infrastructure.ai_queries import PROVIDERS, build_attempts, normalize_answer
+from infrastructure.answer_storage import attempt_log
 from infrastructure.database import Conflict, Stopped, Store, can_resume
 from infrastructure.integrations import olostep
 from infrastructure.report_storage_and_delivery import blueprint, build_snapshot
 from infrastructure.url_intake import normalize_url
 
-from . import sample
+from . import planning, sample
 from .contracts import handoff
 from .runner import BATCH_PROVIDERS, DEFAULT_CONFIG, Worker, batch_items, batch_key
 
@@ -64,8 +65,10 @@ def progress(audit):
 
 
 def _config(value):
-    if not isinstance(value, dict) or value.keys() - {"providers", "repeats"}:
+    if not isinstance(value, dict) or value.keys() - {"providers", "repeats", "depth"}:
         abort(400)
+    if "depth" in value and type(value["depth"]) is not int:
+        raise ValueError("depth_mismatch")
     config = {**DEFAULT_CONFIG, **value}
     build_attempts([{"id": "preview", "text": "preview"}], **config)
     return config
@@ -210,11 +213,13 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
             "authenticated": True,
             "local": local,
             "csrf": token,
-            "business_enabled": services.business is not None,
+            "business_enabled": callable(getattr(services.business, "plan", None)),
             "fetch_enabled": services.fetch is not None,
             "sample_url": sample.URL,
             "live_stopped": services.halted.is_set(),
             "olostep_enabled": services.olostep_enabled(),
+            "olostep_read_only": services.olostep_enabled(read_only=True),
+            "grok_enabled": services.grok_enabled(),
             "providers": list(PROVIDERS),
             "limits": services.limits,
             "usage": store.usage(),
@@ -325,11 +330,32 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
     @app.get("/api/audits/<audit_id>")
     def audit(audit_id):
         row = read(audit_id)
+        if "plan" in row:
+            row["survey_estimate"] = planning.estimate(
+                row["plan"]["questions"], row["config"]
+            )
         return {
             **row,
+            "attempt_log": attempt_log(row),
             "progress": progress(row),
             "can_resume": can_resume(row) and not services.halted.is_set(),
         }
+
+    @app.get("/api/audits/<audit_id>/handoff")
+    def business_input(audit_id):
+        row = read(audit_id)
+        stage = row.get("error_code")
+        if row["status"] != "paused" or stage not in (
+            "awaiting_competitors",
+            "awaiting_report",
+        ):
+            abort(409)
+        fields = ["audit_id", "plan", "answers"]
+        if stage == "awaiting_report":
+            fields += ["competitors", "pages"]
+        else:
+            row["plan"]["offer"] = planning.competitor_offer(row["plan"])
+        return {key: row[key] for key in fields}
 
     @app.post("/api/live/stop")
     def halt():
@@ -367,8 +393,51 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
             abort(409)
         return row
 
+    @app.get("/api/audits/<audit_id>/planning-input")
+    def planning_data(audit_id):
+        row = read(audit_id)
+        step = planning.next_step(row)
+        if row.get("error_code") != "awaiting_" + planning.WAITING[step]:
+            abort(409)
+        return planning.planning_input(row)
+
+    @app.post("/api/audits/<audit_id>/review-jobs")
+    def review_jobs(audit_id):
+        body()
+        with writes:
+            row = expecting(audit_id, "prompts")
+            if (
+                "plan" in row
+                or "attempts" in row
+                or not store.requeue(
+                    audit_id,
+                    expected="awaiting_prompts",
+                    review_jobs=True,
+                    manual_planning=True,
+                    planning_error=None,
+                )
+            ):
+                abort(409)
+        return accepted(audit_id)
+
     @app.post("/api/audits/<audit_id>/inputs/<step>")
     def inputs(audit_id, step):
+        if step in planning.STAGES:
+            payload = body("data", "run_id")
+            if payload.get("run_id") != audit_id:
+                return {"error": "run_mismatch"}, 409
+            expected = planning.WAITING[step]
+            with writes:
+                row = expecting(audit_id, expected)
+                fields = planning.checkpoint(row, step, payload.get("data"))
+                if not store.requeue(
+                    audit_id,
+                    expected="awaiting_" + expected,
+                    planning_error=None,
+                    **fields,
+                ):
+                    abort(409)
+            return accepted(audit_id)
         data = body("data")
         if step not in {"plan", "competitors", "report"}:
             abort(404)
@@ -376,9 +445,12 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
             row = expecting(audit_id, step)
             result = handoff(step, data.get("data"), row)
             if step == "plan":
-                build_attempts(result["questions"], **row["config"])
+                planning.validate_scope(result, row["config"])
             if not store.requeue(
-                audit_id, expected="awaiting_" + step, **{step: result}
+                audit_id,
+                expected="awaiting_" + step,
+                planning_error=None,
+                **{step: result},
             ):
                 abort(409)
         return accepted(audit_id)
@@ -409,7 +481,9 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
                     abort(409)
             else:
                 expecting(audit_id, "answers")
-                if batch_key(attempt) in row.get("batches", {}):
+                if batch_key(attempt) in row.get(
+                    "batches", {}
+                ) or attempt_id in row.get("grok_dispatches", {}):
                     abort(409)
                 if store.save_answer(audit_id, value, requeue_when_complete=True):
                     return accepted(audit_id)
@@ -419,6 +493,28 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
             "status": row["status"],
             "progress": progress(row),
         }
+
+    @app.post("/api/audits/<audit_id>/grok/<attempt_id>")
+    def ask_grok(audit_id, attempt_id):
+        body()
+        with writes:
+            row = expecting(audit_id, "answers")
+            if not services.grok_enabled():
+                return {"error": "grok_disabled"}, 403
+            if not any(
+                a["id"] == attempt_id and a["provider"] == "grok"
+                for a in row["attempts"]
+            ):
+                abort(404)
+            if attempt_id in row.get("grok_dispatches", {}) or any(
+                a["id"] == attempt_id for a in row["answers"]
+            ):
+                abort(409)
+            if store.usage().get("grok", 0) >= services.limits["grok"]:
+                return {"error": "quota_grok"}, 409
+            if not store.requeue(audit_id, grok_job=attempt_id):
+                abort(409)
+        return accepted(audit_id)
 
     @app.post("/api/audits/<audit_id>/batches/<provider>/<int:repeat>/<operation>")
     def batch(audit_id, provider, repeat, operation):

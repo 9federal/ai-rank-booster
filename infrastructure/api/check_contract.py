@@ -10,10 +10,11 @@ from typing import Literal
 
 from pydantic import Field, ValidationError
 
-from infrastructure.ai_queries import build_attempts, normalize_answer, validate_attempt
+from infrastructure.ai_queries import normalize_answer, validate_attempt
+from infrastructure.answer_storage import freeze_attempts
 from infrastructure.database import Store
 
-from . import contracts, sample
+from . import contracts, planning, sample
 from .runner import DEFAULT_CONFIG, Services, Worker
 
 
@@ -106,15 +107,20 @@ def validate_audit(value: object) -> dict:
         raise InvalidAudit("page.status - unavailable_client_page")
     if "url" in audit.model_fields_set and audit.url != audit.page.url:
         raise InvalidAudit("url - page_url_mismatch")
-    plan = _check("plan", contracts.validate_plan, audit.plan, audit.page.url)
-    if audit.config.keys() != {"providers", "repeats"}:
+    plan = _check(
+        "plan",
+        contracts.validate_plan,
+        audit.plan,
+        audit.page.url,
+        {"text": audit.page.text},
+    )
+    if audit.config.keys() - {"depth"} != {"providers", "repeats"}:
         raise InvalidAudit("config - expected_providers_and_repeats")
+    if "depth" in audit.config and type(audit.config["depth"]) is not int:
+        raise InvalidAudit("config - depth_mismatch")
     schedule = _check(
         "config",
-        build_attempts,
-        plan["questions"],
-        audit.config["providers"],
-        audit.config["repeats"],
+        lambda: planning.validate_scope(plan, audit.config),
     )
     identities = _identities("answers", audit.answers, schedule)
     if (
@@ -122,13 +128,27 @@ def validate_audit(value: object) -> dict:
         and _identities("attempts", audit.attempts, schedule) != identities
     ):
         raise InvalidAudit("attempts - answer_id_mismatch")
-    by_key = {_key(row): row for row in identities.values()}
-    attempts = [by_key[_key(row)] for row in schedule]
+    # Never restore a submitted journal or provider receipts. Verify the frozen
+    # text against the plan, and reconstruct it for identity-only v1 exports.
+    source = (
+        audit.attempts if "attempts" in audit.model_fields_set else identities.values()
+    )
+    by_key = {_key(row): row for row in source}
+    attempts = _check(
+        "attempts",
+        freeze_attempts,
+        plan["questions"],
+        [by_key[_key(row)] for row in schedule],
+    )
     answers = []
     for i, row in enumerate(audit.answers):
         answer = _check(f"answers[{i}]", normalize_answer, identities[row["id"]], row)
         if "origin" in row:
-            if row["origin"] not in ("manual", "olostep", "fixture"):
+            if row["origin"] == "grok_api" and (
+                row["provider"] != "grok" or audit.mode != "manual"
+            ):
+                raise InvalidAudit(f"answers[{i}].origin - invalid_origin")
+            if row["origin"] not in ("manual", "olostep", "fixture", "grok_api"):
                 raise InvalidAudit(f"answers[{i}].origin - invalid_origin")
             if audit.mode == "manual" and row["origin"] == "fixture":
                 raise InvalidAudit(f"answers[{i}].origin - simulated_observation")
@@ -142,6 +162,7 @@ def validate_audit(value: object) -> dict:
         audit.competitors,
         answers,
         plan["offer"]["brand"],
+        contracts.client_aliases(plan),
     )
     targets = {row["id"]: row["url"] for row in rivals if row["url"]}
     for i, page in enumerate(audit.pages):
@@ -176,10 +197,7 @@ def validate_audit(value: object) -> dict:
         "url": audit.page.url,
         "mode": audit.mode,
         "status": audit.status,
-        "config": {
-            "providers": list(audit.config["providers"]),
-            "repeats": audit.config["repeats"],
-        },
+        "config": dict(audit.config),
         "page": audit.page.model_dump(mode="json", exclude_unset=True),
         "plan": plan,
         "attempts": attempts,
@@ -244,6 +262,11 @@ def main(argv=None) -> int:
         "--schema", action="store_true", help="print the three JSON Schemas"
     )
     group.add_argument(
+        "--planning-schema",
+        action="store_true",
+        help="print the combined step 3–5 input schema",
+    )
+    group.add_argument(
         "--example", action="store_true", help="print a fresh, in-memory fixture"
     )
     group.add_argument(
@@ -253,7 +276,13 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        if args.input is not None:
+        if args.planning_schema:
+            from .planning import CombinedPlan
+
+            schema = CombinedPlan.model_json_schema()
+            schema["required"].remove("url")
+            print(json.dumps(schema, ensure_ascii=False, indent=2))
+        elif args.input is not None:
             validate_audit(_read(args.input))
             print("OK (GeoLab v1)")
         else:
