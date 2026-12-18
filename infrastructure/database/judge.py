@@ -13,6 +13,7 @@ _ACTIVE = """SELECT a.audit_id FROM geolab_audits a JOIN geolab_judges j ON j.au
     WHERE a.status IN ('queued','running') OR (a.status='paused' AND a.error_code='cloud_poll')"""
 MAX_RUNS = 50
 MAX_ACTIVE = 5
+MAX_REVIEWS_PER_SESSION = 2
 _QUEUE = (
     _ACTIVE
     + """ ORDER BY CASE a.status WHEN 'running' THEN 0
@@ -58,7 +59,7 @@ class Rejected(Exception):
 
 class Judges:
     def __init__(
-        self, store, services, *, max_runs=MAX_RUNS, per_user=2, max_active=MAX_ACTIVE
+        self, store, services, *, max_runs=MAX_RUNS, per_user=MAX_RUNS, max_active=MAX_ACTIVE
     ):
         if (
             not 1 <= max_runs <= MAX_RUNS
@@ -153,7 +154,9 @@ class Judges:
                FROM geolab_research_requests""",
             (owner,),
         ).fetchone()
-        if counts["n"] >= self.max_runs or (counts["personal"] or 0) >= self.per_user:
+        if counts["n"] >= self.max_runs or (counts["personal"] or 0) >= min(
+            self.per_user, MAX_REVIEWS_PER_SESSION
+        ):
             raise Rejected("review_limit")
         uid = secrets.token_urlsafe(16)
         run(

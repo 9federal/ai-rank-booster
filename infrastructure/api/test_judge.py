@@ -590,11 +590,21 @@ class JudgeTest(unittest.TestCase):
         )
         self.assertEqual(len(self.store.recent()), 2)
 
+    def test_same_browser_can_retry_after_two_starts_without_losing_ownership(self):
+        first = self.admit("first")
+        self.admit("second")
+        third = self.admit("third")
+        self.assertNotEqual(first, third)
+        self.assertEqual(self.admit("first"), first)
+        self.assertEqual(self.get(f"{AUDITS}/{first}", self.visitor()).status_code, 404)
+        self.assertEqual(self.start("review1", depth=5).status_code, 202)
+        self.assertEqual(self.start("review2", depth=5).status_code, 202)
+        self.assertEqual(self.start("review3", depth=5).json["error"], "review_limit")
+
     def test_fifty_lifetime_admissions_include_failed_runs(self):
         self.assertEqual(MAX_RUNS, 50)
         with self.assertRaises(ValueError):
             self.configure(max_runs=51)
-        self.configure(per_user=MAX_RUNS)
         self.services.fetch.side_effect = lambda url: {
             "url": url,
             "status": "error",
