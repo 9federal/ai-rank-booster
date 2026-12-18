@@ -19,6 +19,7 @@ CONFIG = {
     "depth": 1,
 }
 COST = {"olostep": 48, "survey": 12, "analysis": 5, "pages": 25}
+QUESTIONS = COST["survey"] // (len(CONFIG["providers"]) * CONFIG["repeats"])
 POLL_SECONDS = 5
 MAX_POLLS = 120
 _TRANSIENT_READ = {"network_error", "timeout", "rate_limited", "provider_error"}
@@ -121,13 +122,13 @@ class _CloudAudit(Audit):
         if (
             len(plan.get("offers", [plan["offer"]])) != 1
             or len(plan["jobs"]) != 1
-            or len(questions) != 6
+            or len(questions) != QUESTIONS
         ):
             raise ValueError("invalid_cloud_plan")
         attempts = freeze_attempts(
             questions, build_attempts(questions, **self.data["config"])
         )
-        costs = {p + ":1": olostep.credits(p, 6) for p in CONFIG["providers"]}
+        costs = {p + ":1": olostep.credits(p, QUESTIONS) for p in CONFIG["providers"]}
         if len(attempts) != COST["survey"] or sum(costs.values()) != COST["olostep"]:
             raise ProviderPaused("estimate_changed")
         if "attempts" not in self.data:
@@ -160,7 +161,7 @@ class _CloudAudit(Audit):
                 or any(a.get("origin") != "olostep" for a in saved)
                 or (batch["state"] == "reserved" and (saved or "id" in batch))
                 or (batch["state"] != "reserved" and not batch.get("id"))
-                or (batch["state"] == "received" and len(saved) != 6)
+                or (batch["state"] == "received" and len(saved) != QUESTIONS)
             ):
                 raise ValueError("invalid_cloud_receipt")
 
@@ -226,12 +227,15 @@ class _CloudAudit(Audit):
         read_failed = False
         for provider in CONFIG["providers"]:
             group = provider + ":1"
-            if self.data["batches"][group]["state"] == "received":
+            batch = self.data["batches"][group]
+            if batch["state"] == "received":
                 continue
             job = {"operation": "collect", "provider": provider, "repeat": 1}
             # Probe the completed list on every third poll while a receipt is
             # pending. Regular status reads remain sufficient for fast batches.
-            if (polls + 1) % 3 == 0 or polls + 1 == MAX_POLLS:
+            if not batch.get("status_only") and (
+                (polls + 1) % 3 == 0 or polls + 1 == MAX_POLLS
+            ):
                 job["partial"] = True
             self.save(batch_job=job)
             try:
@@ -240,6 +244,13 @@ class _CloudAudit(Audit):
                 self._batch(job)
             except ProviderPaused as exc:
                 reason = self.data.get("batch_error") or exc.code
+                if reason == "partial_unavailable" and job.get("partial"):
+                    # The verified receipt is pending. Skip further optional
+                    # probes for this group, including after a worker restart.
+                    self.data = self.store.get(self.id)
+                    self.data["batches"][group]["status_only"] = True
+                    self.save(batches=self.data["batches"], batch_error=None)
+                    continue
                 if reason not in _TRANSIENT_READ:
                     raise ProviderPaused(reason) from None
                 read_failed = True

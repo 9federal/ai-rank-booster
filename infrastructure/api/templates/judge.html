@@ -28,7 +28,15 @@
   <main class="wrap">
     <section id="start" aria-labelledby="headline">
       <h1 id="headline">Does AI recommend your business?</h1>
-      <p class="lead">See which brands ChatGPT Search and Google AI Overviews recommend across six buyer questions, then get suggested edits for your page.</p>
+      <p class="lead">See which brands ChatGPT Search and Google AI Overviews recommend across six buyer questions. Get suggested edits backed by their answers.</p>
+      <div id="saved" hidden>
+        <p>Resume an interrupted audit to check saved results. We won’t send the questions again.</p>
+        <div id="saved-audits">
+          {% for job in recoverable %}
+          <button type="button" data-id="{{ job.id }}" data-host="{{ job.host }}" data-completed="{{ job.completed }}">Resume {{ job.host }}{% if job.completed %} ({{ job.completed }} recorded){% endif %}</button>
+          {% endfor %}
+        </div>
+      </div>
       <form id="website" novalidate>
         <label for="url">Website URL</label>
         <div class="entry">
@@ -51,8 +59,20 @@
 
     <section id="audit" aria-labelledby="audit-title" hidden>
       <h1 id="audit-title" tabindex="-1">Analyzing your website</h1>
-      <p id="site"></p>
+      <div class="audit-context">
+        <p id="site"></p>
+        <span id="step-count" hidden></span>
+      </div>
       <p id="current-stage" class="sr" aria-live="polite" aria-atomic="true"></p>
+      <progress id="progress" aria-label="Audit progress" hidden></progress>
+      <p id="status" role="status" aria-atomic="true"></p>
+      <div id="recovery" hidden>
+        <button id="refresh" type="button" hidden>Check status</button>
+        <button id="resume" type="button" hidden>Check saved results</button>
+        <button id="reset" type="button" hidden>Back to website entry</button>
+        <a id="open-report" hidden>Open report</a>
+        <a id="demo-report" href="/demo" hidden>View sample report</a>
+      </div>
       <div class="sheet progress">
       <ol id="stages">
         {% for id, title in [
@@ -70,21 +90,18 @@
           <span class="stage-label">{{ title }}</span>
           {% if id == 'collecting' %}<span id="responses" hidden></span>{% endif %}
           <span class="state sr"></span>
+          <div class="stage-note" hidden></div>
+          {% if id == 'collecting' %}
+          <div id="meter" hidden>
+            <div id="lights"></div>
+            <p id="dial-caption"></p>
+          </div>
+          {% endif %}
         </li>
         {% endfor %}
       </ol>
-      <div id="meter">
-        <div id="lights" aria-hidden="true">{% for i in range(12) %}<i></i>{% endfor %}</div>
-        <p id="dial-caption" hidden></p>
       </div>
-      </div>
-      <div id="offers" hidden></div>
-      <p id="status" role="status" aria-atomic="true"></p>
-      <div id="recovery" hidden>
-        <button id="refresh" type="button" hidden>Check status</button>
-        <button id="reset" type="button" hidden>Back to website entry</button>
-        <a id="open-report" hidden>Open report</a>
-      </div>
+      <div id="offers" role="group" aria-labelledby="audit-title" hidden></div>
     </section>
 
     <figure class="sheet preview" aria-labelledby="preview-title">

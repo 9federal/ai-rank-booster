@@ -105,6 +105,59 @@ class OlostepTest(unittest.TestCase):
             [call.args[0] for call in self.http.request.call_args_list], ["GET", "GET"]
         )
 
+    def test_parser_alias_must_match_the_reserved_engine(self):
+        pending = info(status="in_progress")
+        pending["batch_parser"] = pending.pop("parser")
+        self.respond(pending)
+        self.assertIsNone(self.collect())
+        for invalid in (
+            {**pending, "parser": PARSER[AIO]},
+            {**pending, "batch_parser": PARSER[AIO], "parser": PARSER[GPT]},
+            {k: v for k, v in pending.items() if k != "batch_parser"},
+        ):
+            self.respond(invalid)
+            with self.assertRaisesRegex(ProviderPaused, "batch_mismatch"):
+                self.collect()
+
+    def test_retrieval_allows_large_traces_but_only_saves_the_answer(self):
+        self.respond(
+            info(),
+            rows(),
+            retrieve(
+                answer_markdown="First",
+                web_searched=True,
+                raw_response="x" * olostep._MAX_BYTES,
+            ),
+            retrieve(answer_markdown="Second", web_searched=True),
+        )
+        results = self.collect()
+        self.assertEqual([a["text"] for a in results], ["First", "Second"])
+        self.assertNotIn("raw_response", results[0])
+
+    def test_damaged_retrieval_is_an_item_error_after_mapping_validation(self):
+        for invalid in (
+            b"x" * (olostep._MAX_RETRIEVE_BYTES + 1),
+            {"json_content": "{"},
+            {"size_exceeded": True, "json_hosted_url": "https://other.example/"},
+            {"success": False, **retrieve(answer_markdown="Ignore", web_searched=True)},
+        ):
+            self.respond(
+                info(),
+                rows(),
+                invalid,
+                retrieve(answer_markdown="Second", web_searched=True),
+            )
+            callback = Mock()
+            results = self.collect(on_answer=callback)
+            self.assertEqual(results[0]["error_code"], "invalid_response")
+            self.assertIsNone(results[0]["text"])
+            self.assertEqual(results[1]["text"], "Second")
+            self.assertEqual(callback.call_count, 2)
+        self.assertEqual(self.http.request.call_count, 16)
+        self.assertTrue(
+            all(c.args[0] == "GET" for c in self.http.request.call_args_list)
+        )
+
     def test_submit_checks_free_balance_then_dispatches_once(self):
         self.assertEqual(olostep.credits(GPT, 12), 60)
         self.assertEqual(olostep.credits(AIO, 12), 36)

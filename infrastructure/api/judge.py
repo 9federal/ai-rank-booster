@@ -17,7 +17,9 @@ from flask import (
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 
-from infrastructure.database.judge import Rejected
+from infrastructure.ai_queries.cloud import CONFIG, QUESTIONS
+from infrastructure.database.judge import Rejected, can_collect
+from infrastructure.integrations import cloud_ai
 from infrastructure.report_storage_and_delivery import blueprint
 from infrastructure.report_storage_and_delivery.prototypes.flow2.data import project
 from infrastructure.url_intake import normalize_url
@@ -32,6 +34,23 @@ _DESIGN = (
     Path(__file__).resolve().parents[1] / "report_storage_and_delivery" / "prototypes"
 )
 _LIFETIME = 7 * 86400
+_PROVIDERS = {
+    "chatgpt_search": "ChatGPT Search",
+    "google_ai_overviews": "Google AI Overviews",
+    "grok": "Grok",
+}
+_MESSAGES = {
+    "page_unavailable": "We couldn’t read this page. Try a public product page that opens without signing in.",
+    "awaiting_plan": "We couldn’t verify a product on this page. Try a specific product or service page.",
+    "awaiting_jobs": "We couldn’t identify a buyer’s goal. Try a page with more detail about the product.",
+    "awaiting_prompts": "The buyer questions didn’t pass our checks. Try a more specific product page.",
+    "analysis_unavailable": "The analysis model is unavailable. Try again later or explore the saved demo.",
+    "submission_unknown": "A service didn’t confirm the request. We stopped to avoid sending the questions twice.",
+    "operation_unknown": "We lost contact with a service and stopped to avoid repeating the request.",
+    "no_usable_answers": "Neither service returned a usable answer. There’s no recommendation rate to show.",
+    "live_stopped": "Live audits are paused. You can still explore the saved demo.",
+    "quota_exceeded": "The survey allowance has run out. You can still explore the saved demo.",
+}
 _STAGES = {
     "1": "reading",
     "2": "reading",
@@ -48,14 +67,32 @@ _STAGES = {
 }
 
 
+def _failure_message(audit, recoverable):
+    if recoverable:
+        return "We couldn’t verify all the results. Check the saved requests again without resending your questions."
+    code = audit.get("error_code")
+    if code in _MESSAGES:
+        return _MESSAGES[code]
+    if audit["stage"] == "7":
+        return "We couldn’t verify the survey results. We’ve kept your saved answers and stopped collection."
+    if audit["stage"] in {"8", "9", "11-14"}:
+        return "We couldn’t verify the analysis against the answers. Your survey results are saved."
+    return "We couldn’t finish this audit. You can still explore the saved demo."
+
+
 def progress(audit):
     uid = audit["audit_id"]
     status = audit["status"]
     if status == "paused" and audit.get("error_code") == "awaiting_offer":
         return {
-            "id": uid, "status": "choosing", "stage": "product",
+            "id": uid,
+            "status": "choosing",
+            "stage": "product",
             "offers": [
-                {"id": o["offer_id"], "name": o["name"] or o["category"] or o["offer_id"]}
+                {
+                    "id": o["offer_id"],
+                    "name": o["name"] or o["category"] or o["offer_id"],
+                }
                 for o in audit["extraction"]["offers"]
             ],
         }
@@ -63,12 +100,36 @@ def progress(audit):
         status = "done"
     elif status == "paused":
         status = "running" if audit.get("error_code") == "cloud_poll" else "failed"
+    questions = len(audit["plan"]["questions"]) if "plan" in audit else QUESTIONS
+    config = audit.get("config", CONFIG)
+    providers = []
+    for provider in config["providers"]:
+        batch = audit.get("batches", {}).get(provider + ":1", {})
+        results = [a for a in audit["answers"] if a["provider"] == provider]
+        providers.append(
+            {
+                "name": _PROVIDERS[provider],
+                "state": batch.get("state", "waiting"),
+                "planned": questions * config["repeats"],
+                "completed": len(results),
+                "usable": sum(a["status"] == "ok" for a in results),
+            }
+        )
+    recoverable = bool(can_collect(audit))
     return {
         "id": uid,
         "status": status,
         "stage": _STAGES.get(audit["stage"], "reading"),
         "completed": len(audit["answers"]),
-        "planned": 12,
+        "planned": sum(p["planned"] for p in providers),
+        "questions": questions,
+        "providers": providers,
+        "step": audit["stage"],
+        "model": cloud_ai.MODEL.split("/")[-1].split(":")[0].upper().replace("-", " "),
+        "competitors": len(audit.get("competitors", [])),
+        "pages": len(audit.get("pages", [])),
+        "can_resume": recoverable,
+        "message": _failure_message(audit, recoverable) if status == "failed" else None,
         "error": "unavailable" if status == "failed" else None,
         "report_url": f"/judge/audits/{uid}/report" if status == "done" else None,
     }
@@ -146,8 +207,21 @@ def create_judge_app(judges, origin, secret):
 
     @app.get("/")
     def landing():
-        response = make_response(render_template("judge.html"))
-        if not visitor():
+        owner = visitor()
+        saved = (
+            [
+                {
+                    "id": a["audit_id"],
+                    "host": urlsplit(a["url"]).hostname,
+                    "completed": len(a["answers"]),
+                }
+                for a in judges.recoverable(owner)
+            ]
+            if owner
+            else []
+        )
+        response = make_response(render_template("judge.html", recoverable=saved))
+        if not owner:
             response.set_cookie(
                 _COOKIE,
                 signer.dumps(secrets.token_urlsafe(32)),
@@ -233,6 +307,18 @@ def create_judge_app(judges, origin, secret):
     @app.get("/judge/audits/<uid>")
     def status(uid):
         return progress(private_audit(uid))
+
+    @app.post("/judge/audits/<uid>/resume")
+    def resume(uid):
+        if request.headers.get("Origin") != origin:
+            abort(403)
+        body()
+        private_audit(uid)
+        try:
+            judges.resume_collection(visitor(), uid)
+        except Rejected as exc:
+            return {"error": str(exc)}, 503 if str(exc) == "unavailable" else 409
+        return progress(private_audit(uid)), 202
 
     @app.post("/judge/audits/<uid>/offer")
     def choose_offer(uid):

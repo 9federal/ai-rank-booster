@@ -72,6 +72,71 @@ class PartialCollectionTest(unittest.TestCase):
         )
         self.assertEqual(self.saved, [])
 
+    def test_wait_for_publication_before_consuming_a_pending_list(self):
+        self.assertIsNone(
+            self.read({**self.pending, "completed_urls": 0}, allow_partial=True)
+        )
+        self.assertEqual(self.request.call_count, 1)
+        for unpublished in (
+            {},
+            {"items": []},
+            {**rows(AIO), "status": "in_progress"},
+            {"id": "batch_1", "status": "completed", "items": None},
+        ):
+            self.assertIsNone(self.read(self.pending, unpublished, allow_partial=True))
+            self.assertEqual(self.saved, [])
+            with self.assertRaisesRegex(ProviderPaused, "batch_mismatch"):
+                self.read(info(AIO), unpublished, allow_partial=True)
+
+    def test_bad_optional_page_is_downgraded_only_when_receipt_is_pending(self):
+        incomplete = rows(AIO)
+        incomplete["items"][0].pop("retrieve_id")
+        for unpublished in (
+            incomplete,
+            ProviderPaused("invalid_response"),
+        ):
+            with self.assertRaisesRegex(ProviderPaused, "partial_unavailable"):
+                self.read(self.pending, unpublished, allow_partial=True)
+            self.assertEqual(self.saved, [])
+            with self.assertRaisesRegex(ProviderPaused, "invalid_response"):
+                self.read(info(AIO), unpublished, allow_partial=True)
+        for code in ("live_stopped", "rate_limited", "unauthorized"):
+            with self.assertRaisesRegex(ProviderPaused, code):
+                self.read(self.pending, ProviderPaused(code), allow_partial=True)
+
+    def test_receipt_mismatch_never_degrades_to_a_pending_check(self):
+        for change in (
+            {"id": "foreign"},
+            {"total_urls": 3},
+            {"parser": "other"},
+        ):
+            with self.assertRaisesRegex(ProviderPaused, "batch_mismatch"):
+                self.read({**self.pending, **change}, allow_partial=True)
+        self.assertEqual(self.saved, [])
+
+    def test_malformed_pending_content_does_not_hide_its_sibling(self):
+        self.assertIsNone(
+            self.read(
+                self.pending,
+                rows(AIO),
+                {"json_content": "{"},
+                retrieve(answer_markdown="Ready"),
+                allow_partial=True,
+            )
+        )
+        self.assertEqual([a["id"] for a in self.saved], ["a2"])
+        answers = self.read(info(AIO), rows(AIO), retrieve(answer_markdown="Later"))
+        self.assertEqual([a["text"] for a in answers], ["Later", "Ready"])
+        self.assertEqual(len(self.saved), 2)
+
+    def test_foreign_answers_are_never_saved_and_fail_terminal_validation(self):
+        swapped = retrieve(prompt="A different question", answer_markdown="Unrelated")
+        with self.assertRaisesRegex(ProviderPaused, "partial_unavailable"):
+            self.read(self.pending, rows(AIO), swapped, allow_partial=True)
+        with self.assertRaisesRegex(ProviderPaused, "batch_mismatch"):
+            self.read(info(AIO), rows(AIO), swapped, allow_partial=True)
+        self.assertEqual(self.saved, [])
+
     def test_reject_mismatched_page_or_item_before_any_retrieval(self):
         for change in (
             {"custom_id": "foreign"},

@@ -290,13 +290,17 @@ function teaser() {
 }
 
 function edits() {
+  const empty = hosted
+    ? `<div class="empty"><p>The answers and source pages didn’t support a specific edit.</p>
+        <button class="control" data-nav="answers">Review answers ${icon('arrow')}</button></div>`
+    : '<p class="empty">Only edits with complete supporting evidence appear here.</p>';
   return `<section class="sheet edits">
     <div class="sheet-top"><h2>Page edits</h2><span class="fine">Full saved audit · ${amount(data.report.coverage.ok,'usable answer')}</span></div>
     ${actionRows.map((a,i)=>`<article class="edit"><div class="number">${String(i+1).padStart(2,'0')}</div>
       <div><h3>${esc(a.action)}</h3><p>${esc(a.observation)}</p>
       ${a.target_url?external(a.target_url, domain(a.target_url),'target'):''}</div>
       <button class="control" data-action="${i}">${amount(a.answer_ids.length)} ${icon('arrow')}</button>
-      </article>`).join('') || '<p class="empty">Review edits in each original audit. Only edits with complete supporting evidence appear here.</p>'}
+      </article>`).join('') || empty}
   </section>`;
 }
 

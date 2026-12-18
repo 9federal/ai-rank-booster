@@ -52,6 +52,65 @@ def _instruction(folder):
     return (_SKILLS / folder / "SKILL.md").read_text(encoding="utf-8")
 
 
+def _review_report(data, raw):
+    """Recheck optional evidence locally after the joint response failed validation."""
+    from business_logic.features_and_pricing import page_comparison
+    from business_logic.report_content import assemble
+
+    require(
+        isinstance(raw, dict)
+        and set(raw) == {"classifications", "comparison", "actions"}
+        and isinstance(raw["comparison"], dict)
+        and isinstance(raw["actions"], list)
+        and len(raw["actions"]) <= 3,
+        "invalid_report",
+    )
+    reviewed = {**raw, "comparison": dict(raw["comparison"]), "actions": []}
+    # Fact indexes span competitors in input order. Removing a bad quote must
+    # never silently attach its edit to the next offer or the next fact.
+    indexes, offset = {}, 0
+    for rival in data["competitors"]:
+        cid = rival["id"]
+        if cid not in raw["comparison"]:
+            continue
+        items = raw["comparison"][cid]
+        require(isinstance(items, list), "invalid_comparison")
+        text = data["pages"].get(cid, "")
+        supported = {}
+        for index, item in enumerate(items, offset):
+            try:
+                page_comparison(rival, text, [item])
+            except ValueError:
+                continue
+            supported[index] = item
+        offset += len(items)
+        try:
+            page_comparison(rival, text, list(supported.values()))
+        except ValueError:
+            # Conflicting prices or duplicate facts are ambiguous as a set.
+            supported.clear()
+        reviewed["comparison"][cid] = list(supported.values())
+        for index in supported:
+            indexes[index] = len(indexes)
+
+    # The original classifications and complete page key set must still pass.
+    result = assemble(data, reviewed)
+    for edit in deepcopy(raw["actions"]):
+        if not isinstance(edit, dict) or not isinstance(edit.get("evidence"), list):
+            continue
+        for ref in edit["evidence"]:
+            if isinstance(ref, dict) and type(ref.get("fact_index")) is int:
+                # The team validator rejects a negative index and the entire edit.
+                ref["fact_index"] = indexes.get(ref["fact_index"], -1)
+        candidate = {**reviewed, "actions": [*reviewed["actions"], edit]}
+        try:
+            result = assemble(data, candidate)
+        except ValueError:
+            continue
+        reviewed = candidate
+    return result
+
+
 def _cloud_mentions(callback, offer, answers, raw):
     """Keep supported mentions. Never infer a missing label, answer or URL."""
     require(
@@ -164,4 +223,27 @@ class Team:
         return ranked_competitors(callback, offer, answers, checked)[0]
 
     def report(self, plan, answers, competitors, pages, generate):
-        return self.module.report(plan, answers, competitors, pages, generate)
+        # Stage 13a needs the selected product's published conditions. Keep the
+        # fuller context private and leave the validated v1 summary unchanged.
+        if len(plan.get("offers", ())) == 1:
+            offer = dict(plan["offer"], language=plan["company"]["language"])
+            for key in ("prices", "terms", "limitations", "quotes"):
+                offer[key] = plan["offers"][0][key]
+            plan = {**plan, "offer": offer}
+        if self.comparison is not None:
+            return self.module.report(plan, answers, competitors, pages, generate)
+
+        payload = raw = None
+
+        def capture(task, data):
+            nonlocal payload, raw
+            payload = data
+            raw = generate(task, data)
+            return deepcopy(raw)
+
+        try:
+            return self.module.report(plan, answers, competitors, pages, capture)
+        except ValueError:
+            if raw is None:
+                raise
+            return {**_review_report(payload, raw), "report_candidates": raw}

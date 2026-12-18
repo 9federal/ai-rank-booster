@@ -9,7 +9,7 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import business_logic
-from infrastructure.ai_queries import normalize_answer
+from infrastructure.ai_queries import ProviderPaused, normalize_answer
 from infrastructure.ai_queries.cloud import CONFIG, COST, CloudWorker
 from infrastructure.database import Store
 from infrastructure.database.judge import MAX_RUNS, Judges
@@ -251,6 +251,18 @@ class JudgeTest(unittest.TestCase):
                 "stage": "report",
                 "planned": 12,
                 "completed": 12,
+                "step": "14",
+                "questions": 6,
+                "model": "GLM 5.3",
+                "competitors": 1,
+                "pages": 1,
+                "can_resume": False,
+                "message": None,
+                "providers": [
+                    {"name": name, "completed": 6, "planned": 6,
+                     "usable": 6, "state": "received"}
+                    for name in ("ChatGPT Search", "Google AI Overviews")
+                ],
                 "report_url": report,
                 "error": None,
             },
@@ -329,6 +341,90 @@ class JudgeTest(unittest.TestCase):
         self.assertFalse(CloudWorker(self.store, self.services).run_once(uid))
         self.assertEqual(len(self.store.recent()), 1)
         self.assertEqual(self.submit.call_count, 2)
+
+    def resume(self, uid, client=None, origin=ORIGIN, **body):
+        return (client or self.client).post(
+            f"{AUDITS}/{uid}/resume", base_url=ORIGIN, json=body,
+            headers={"Origin": origin},
+        )
+
+    def test_owner_can_recover_zero_answers_from_existing_receipts(self):
+        self.configure(per_user=1)
+        uid = self.admit()
+        self.collect.side_effect = ProviderPaused("batch_mismatch")
+        failed = self.run_job(uid)
+        self.assertEqual(failed["stage"], "7")
+        self.assertEqual(self.judges.collection_failures(), {"batch_mismatch": 1})
+        path = f"{AUDITS}/{uid}"
+        status = self.get(path)
+        self.assertTrue(status.json["can_resume"])
+        self.assertEqual(status.json["status"], "failed")
+        self.assertEqual(status.json["completed"], 0)
+        self.assertEqual(status.json["planned"], 12)
+        self.assertIn("saved requests", status.json["message"])
+        self.assertNotIn("receipt-", status.text)
+        self.assertNotIn("batch_mismatch", status.text)
+        self.assertEqual(self.start("second").json["error"], "user_limit")
+        stranger = self.visitor()
+        self.assertNotIn(uid, self.get("/", stranger).text)
+        self.assertEqual(self.resume(uid, stranger).status_code, 404)
+        self.assertEqual(self.resume(uid, origin="https://invalid.example").status_code, 403)
+        self.assertEqual(self.resume(uid, id="forged").status_code, 400)
+        self.collect.side_effect = self.results
+        response = self.resume(uid)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json["status"], "running")
+        self.assertFalse(response.json["can_resume"])
+        self.assertEqual(self.resume(uid).status_code, 409)
+        self.assertEqual(self.start("second", client=stranger).json["error"], "busy")
+        row = self.run_job(uid)
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(row["report"]["coverage"]["ok"], 12)
+        self.assertEqual(self.services.generate.call_count, 5)
+        self.assertEqual(self.submit.call_count, 2)
+        self.assertEqual(self.store.usage(), {**COST, "pages": 2})
+        self.assertEqual(self.judges.collection_failures(), {})
+        self.assertEqual(self.resume(uid).status_code, 409)
+        self.assertNotIn(uid, self.get("/").text)
+
+    def test_recovery_keeps_saved_answers_and_limits_read_restarts(self):
+        uid = self.admit()
+
+        def delayed(*args, **kwargs):
+            if args[1] == "google_ai_overviews":
+                raise ProviderPaused("invalid_response")
+            return self.results(*args, **kwargs)
+
+        self.collect.side_effect = delayed
+        first = self.run_job(uid)
+        path = f"{AUDITS}/{uid}"
+        status = self.get(path).json
+        self.assertEqual(status["completed"], 6)
+        self.assertEqual([p["usable"] for p in status["providers"]], [6, 0])
+        self.assertTrue(status["can_resume"])
+        for _ in range(2):
+            self.assertEqual(self.resume(uid).status_code, 202)
+            self.assertEqual(self.run_job(uid)["answers"], first["answers"])
+        self.assertFalse(self.get(path).json["can_resume"])
+        self.assertEqual(self.resume(uid).status_code, 409)
+        self.assertEqual(self.collect.call_count, 4)
+        self.assertEqual(self.submit.call_count, 2)
+        self.assertEqual(self.services.generate.call_count, 3)
+
+    def test_recovery_blocks_uncertain_submissions_and_expired_windows(self):
+        uid = self.admit()
+        self.submit.side_effect = ProviderPaused("timeout")
+        self.assertEqual(self.run_job(uid)["error_code"], "submission_unknown")
+        self.assertEqual(self.resume(uid).status_code, 409)
+        self.assertFalse(self.get(f"{AUDITS}/{uid}").json["can_resume"])
+        self.submit.side_effect = lambda _, p, *args, **kwargs: "receipt-" + p
+        uid = self.admit("second")
+        self.collect.side_effect = ProviderPaused("invalid_response")
+        self.run_job(uid)
+        with patch("time.time", return_value=time.time() + 4000):
+            self.assertEqual(self.resume(uid).status_code, 503)
+        self.assertIsNone(self.judges.active())
+        self.assertEqual(self.submit.call_count, 3)
 
     def test_signed_report_survives_cold_restart_without_live_credentials(self):
         uid = self.admit()

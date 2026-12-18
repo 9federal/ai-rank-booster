@@ -77,3 +77,12 @@ memory and checks it against the committed file. See [deployment and tests](infr
 for optional Chromium and PostgreSQL checks.
 
 [Architecture and data contracts](docs/architecture.md) · [Stage ownership](docs/architecture.md#stage-ownership) · [Worked example](docs/architecture.md#worked-example)
+
+## Project language
+
+Use English for new code, comments, tests, documentation, model instructions,
+interface text, demos, reports, commit messages and pull requests. Review the
+staged changes and commit message for English before committing.
+
+Keep source quotations and raw answers in their original language. Use the
+selected audit language for buyer questions and preserve multilingual tests.

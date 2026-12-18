@@ -173,15 +173,13 @@ class Audit:
                     private["competitor_candidates"] = raw
             else:
                 value = callback(*deepcopy(args), self.generate)
-                if (
-                    name == "report"
-                    and isinstance(value, dict)
-                    and "report_evidence" in value
-                ):
-                    # Preserve the v1 contract. Only the owner's Flow view uses
-                    # per-answer memberships after reconciling them with totals.
+                if name == "report" and isinstance(value, dict):
+                    # Preserve the v1 contract. Flow receives only reconciled
+                    # memberships. Rejected evidence stays in private storage.
                     value = dict(value)
-                    private["report_evidence"] = value.pop("report_evidence")
+                    for key in ("report_evidence", "report_candidates"):
+                        if key in value:
+                            private[key] = value.pop(key)
             if name == "report" and "comparison" in self.data:
                 value["comparison"] = self.data["comparison"]
             valid = handoff(name, value, self.data)
@@ -221,7 +219,9 @@ class Audit:
             task = skills[step]
             depth = self.data["config"].get("depth")
             if step == "jobs" and depth and self.business is not None:
-                task += f"\nThis audit permits at most {max(1, depth - 1)} jobs in total."
+                task += (
+                    f"\nThis audit permits at most {max(1, depth - 1)} jobs in total."
+                )
             result = self.generate(task, planning.planning_input(self.data))
             try:
                 fields = planning.checkpoint(self.data, step, result)
@@ -462,7 +462,9 @@ class Audit:
                 self.save(pages=[*self.data["pages"], page])
 
             fetch_competitor_pages(
-                remaining, self.fetch, on_page=checkpoint,
+                remaining,
+                self.fetch,
+                on_page=checkpoint,
                 follow_related=not self.services.cloud,
             )
         pages = self.data["pages"]

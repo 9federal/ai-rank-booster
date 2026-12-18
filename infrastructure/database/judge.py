@@ -8,6 +8,30 @@ from . import _digest, _get, _patch
 _ACTIVE = """SELECT a.audit_id FROM geolab_audits a JOIN geolab_judges j ON j.audit_id=a.audit_id
     WHERE a.status IN ('queued','running') OR (a.status='paused' AND a.error_code='cloud_poll')"""
 MAX_RUNS = 50
+_READ_FAILURES = {"batch_mismatch", "invalid_response", "collection_timeout"}
+
+
+def can_collect(audit):
+    """Only reopen an interrupted read, never a dispatch or a model call."""
+    batches = audit.get("batches", {})
+    return (
+        audit["status"] == "paused"
+        and audit["stage"] == "7"
+        and audit.get("error_code") in _READ_FAILURES
+        and audit.get("config") == CONFIG
+        and bool(audit.get("cloud_fence"))
+        and not audit.get("cloud_pending")
+        and not audit.get("cloud_collection_closed")
+        and not audit.get("cloud_outputs")
+        and audit.get("cloud_resumes", 0) < 2
+        and len(audit.get("attempts", [])) == COST["survey"]
+        and batches.keys() == {p + ":1" for p in CONFIG["providers"]}
+        and all(
+            b.get("id") and b["state"] in {"submitted", "received"}
+            for b in batches.values()
+        )
+        and any(b["state"] == "submitted" for b in batches.values())
+    )
 
 
 class Rejected(Exception):
@@ -91,6 +115,73 @@ class Judges:
                 (_digest(owner), uid),
             ).fetchone():
                 return _get(run, uid)
+
+    def recoverable(self, owner):
+        """Recover the visitor's receipts even if an old client cleared sessionStorage."""
+        if not self.services.olostep_enabled() or not self.services.generate:
+            return []
+        with self.store._db.transaction() as run:
+            candidates = run(
+                """SELECT a.audit_id FROM geolab_audits a
+                   JOIN geolab_judges j ON j.audit_id = a.audit_id
+                   WHERE j.owner_hash = ? AND a.status = 'paused' AND a.stage = '7'
+                   ORDER BY a.created_ns DESC""",
+                (_digest(owner),),
+            ).fetchall()
+            return [
+                audit
+                for candidate in candidates
+                if can_collect(audit := _get(run, candidate["audit_id"]))
+            ]
+
+    def collection_failures(self):
+        """Return aggregate diagnostics for old workers that logged only 'unavailable'."""
+        with self.store._db.transaction() as run:
+            rows = run(
+                """SELECT a.error_code, count(*) AS n FROM geolab_audits a
+                   JOIN geolab_judges j ON j.audit_id = a.audit_id
+                   WHERE a.stage = '7' AND a.status = 'paused' AND a.error_code <> 'cloud_poll'
+                   GROUP BY a.error_code"""
+            )
+            return {
+                r["error_code"]: r["n"]
+                for r in rows
+                if r["error_code"] in _READ_FAILURES | {"unauthorized", "live_stopped"}
+            }
+
+    def resume_collection(self, owner, uid):
+        with self.store._db.transaction(write=True) as run:
+            row = run(
+                """SELECT a.stage, a.status, a.error_code, a.metadata FROM geolab_audits a
+                   JOIN geolab_judges j ON j.audit_id = a.audit_id
+                   WHERE a.audit_id = ? AND j.owner_hash = ?""",
+                (uid, _digest(owner)),
+            ).fetchone()
+            if not row or not can_collect(audit := _get(run, uid)):
+                raise Rejected("conflict")
+            if (
+                self._stopped(run)
+                or not self.services.olostep_enabled()
+                or not self.services.generate
+            ):
+                raise Rejected("unavailable")
+            if run(_ACTIVE).fetchone():
+                raise Rejected("busy")
+            # The worker revalidates the frozen schedule and both receipts before
+            # collecting. Reuse its polling state so no new admission is needed.
+            _patch(
+                run,
+                uid,
+                row,
+                {
+                    "error_code": "cloud_poll",
+                    "cloud_poll_at": 0,
+                    "cloud_polls": 0,
+                    "cloud_resumes": audit.get("cloud_resumes", 0) + 1,
+                    "batch_error": None,
+                    "batch_job": None,
+                },
+            )
 
     def choose(self, owner, uid, selection):
         """Re-admit only this visitor's paused audit, without creating another run."""

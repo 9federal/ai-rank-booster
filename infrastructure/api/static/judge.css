@@ -1,7 +1,7 @@
 /* The public screens share the report's typography, palette and header. */
 .landing {display:grid;grid-template-rows:auto 1fr;min-height:100svh}
 .landing [hidden] {display:none !important}
-.tracking .preview,.progress:has(#stages[hidden]),#meter:has(#dial-caption[hidden]) {display:none}
+.tracking .preview,.progress:has(#stages[hidden]) {display:none}
 .landing .icon {fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .landing .bar a,.hosted .new-audit {font-size:15px;font-weight:600;min-height:42px}
 .landing main.wrap {
@@ -11,6 +11,9 @@
 .landing #headline {font-size:clamp(48px,4.35vw,64px);line-height:1.04;letter-spacing:-.054em;text-wrap:balance}
 .lead {font-size:clamp(17px,1.4vw,19px);color:var(--sub);margin:22px 0 32px;max-width:48ch;line-height:1.52}
 #website label {font-size:14px;font-weight:600}
+#saved {background:var(--tint);border-radius:12px;padding:14px 18px 8px;margin-bottom:20px;font-size:15px}
+#saved button {color:var(--blue);font-weight:600;text-align:left;overflow-wrap:anywhere;min-height:44px}
+#saved button:hover {text-decoration:underline}
 .entry,.field,#recovery {display:flex;align-items:center;gap:10px}
 .entry {margin-top:8px}
 .field {flex:1;min-width:0;background:#fff;border:1px solid #abbcd2;border-radius:12px;padding:0 15px;color:var(--sub)}
@@ -37,30 +40,60 @@
 .sample-brands strong {grid-area:1/2/3/3;font-size:22px;font-weight:600;letter-spacing:-.04em}
 .sample-brands .client {color:var(--blue)}
 .sample-note {padding:15px 0 18px;border-top:1px solid var(--line)}
-.landing.tracking main.wrap {display:block;max-width:650px}
+.landing.tracking main.wrap {display:block;max-width:650px;margin-block:0;padding-block:clamp(24px,6.5vh,86px)}
+#audit {display:flex;flex-direction:column}
 #audit-title:focus {outline:none}
-#site,#status,#dial-caption {color:var(--sub)}
-#site {margin-top:6px;overflow-wrap:anywhere}
-.progress {margin:24px 0 18px}
-#stages {list-style:none;padding:8px 0;margin:0}
-#stages li {display:flex;align-items:center;gap:14px;min-height:54px;color:var(--sub);padding:9px 0}
+.audit-context {display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:8px;color:var(--sub)}
+#site {overflow-wrap:anywhere}
+#step-count {white-space:nowrap;font-size:14px;font-weight:600}
+#progress {
+  appearance:none;border:0;width:100%;height:7px;overflow:hidden;border-radius:4px;
+  background:var(--line);margin-top:12px;color:var(--blue)
+}
+#progress::-webkit-progress-bar {background:var(--line)}
+#progress::-webkit-progress-value {background:var(--blue);border-radius:4px}
+#progress::-moz-progress-bar {background:var(--blue);border-radius:4px}
+@media (prefers-reduced-motion:no-preference) {
+  #progress::-webkit-progress-value {transition:width .34s var(--ease)}
+}
+#status {margin-top:16px;font-size:15px}
+#status:not(.error) {color:var(--sub)}
+#audit:has(#stages:not([hidden])) #status:not(.error) {order:1}
+.progress {margin-top:18px}
+#stages {list-style:none;padding:6px 0;margin:0}
+#stages li {
+  display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;
+  column-gap:14px;min-height:48px;color:var(--sub);padding:11px 0
+}
 #stages li+li {border-top:1px solid var(--line)}
 #stages .complete {color:var(--ink)}
-#stages .active,#responses {color:var(--blue);font-weight:600}
-#stages .failed {color:var(--amber)}
+#stages .active {color:var(--blue);font-weight:600;padding-block:15px}
+#stages .failed {color:var(--amber);font-weight:600}
+.stage-label {grid-column:2/-1;text-wrap:pretty;overflow-wrap:anywhere}
+.stage-label:has(+ #responses:not([hidden])) {grid-column:2}
+.stage-note,#meter {grid-column:2/-1;color:var(--sub);font-size:14px;font-weight:500;overflow-wrap:anywhere}
+.stage-note {margin-top:4px}
 .marker {width:20px;height:20px;flex:none;border-radius:50%;border:1.5px solid #abbbce;display:grid;place-items:center}
 .marker svg {visibility:hidden}
 .complete .marker {background:var(--blue);color:white;border-color:var(--blue)}
 .complete .marker svg {visibility:visible;width:15px;height:15px}
 .active .marker,.failed .marker {border:4px solid white;box-shadow:0 0 0 2px currentColor;background:currentColor;width:16px;height:16px;margin:2px}
-#responses {margin-left:auto;font-size:15px}
-#meter {padding:14px 0 21px}
-#lights {display:grid;grid-template-columns:repeat(12,1fr);gap:4px}
-#lights i {border-radius:4px;height:7px;background:var(--line)}
+#responses {font-size:15px;font-weight:600}
+#meter {margin-top:12px}
+#lights {display:grid;gap:10px}
+.service-row {display:grid;grid-template-columns:190px minmax(0,1fr) 65px;align-items:center;gap:12px}
+.service-name {display:flex;align-items:center;gap:8px;color:var(--ink);font-weight:580}
+.service-name .provider {width:18px;height:18px}
+.service-count {text-align:right;font-size:13px}
+.ticks {display:flex;gap:4px}
+#lights i {flex:1;border-radius:4px;height:7px;background:var(--line)}
 #lights i.received {background:var(--blue)}
-#dial-caption {font-size:13px;margin-top:8px}
+#lights i.missing {background:var(--amber)}
+#dial-caption {font-size:13px;margin-top:10px}
 #recovery {flex-wrap:wrap;margin-top:18px}
 #recovery>* {min-height:44px}
+#recovery #demo-report,#resume:not([hidden])+#reset {background:none;color:var(--blue);padding-inline:6px}
+#recovery #demo-report:hover,#resume:not([hidden])+#reset:hover {text-decoration:underline}
 .hosted .scenario {display:flex;align-items:center;gap:3px;border:1px solid var(--line);padding:3px;border-radius:12px}
 .scenario a {padding:0 12px;min-height:35px;font-size:14px;font-weight:600;color:var(--sub);border-radius:8px}
 .scenario [aria-current] {background:var(--tint);color:var(--blue)}
@@ -94,6 +127,7 @@
   .landing .wordmark span {display:none}
   .landing .mark {width:24px;height:24px}
   .landing main.wrap {padding:32px 0;gap:30px}
+  .landing.tracking main.wrap {padding-block:26px}
   .entry {flex-direction:column}
   .field input {height:48px}
   #analyze {min-height:50px}
@@ -101,12 +135,18 @@
   .sample-heading {padding:14px 0;gap:4px 12px}
   .sample-plot {font-size:13px;height:201px;gap:9px;margin:9px 0}
   .sample-brands strong {font-size:19px}
-  #stages li {gap:10px;font-size:15px}
+  #stages li {column-gap:10px;font-size:15px;min-height:44px}
+  #stages .active {padding-block:12px}
+  #meter {grid-column:1/-1}
+  .service-row {grid-template-columns:1fr auto;gap:6px}
+  .service-row .ticks {grid-area:2/1/3/-1}
+  #status {font-size:14px}
   .scenario a {font-size:12px;padding:0 8px}
   .comparison article {grid-template-columns:1fr;gap:10px}
 }
 
-#offers:not([hidden]) { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px }
-#offers button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; min-height: 44px; padding: 10px 16px; border: 1px solid var(--blue); border-radius: 12px; color: var(--blue); background: white }
-#offers button:enabled:hover { background: var(--tint) }
+#offers:not([hidden]) {display:grid;gap:10px;margin-top:20px}
+#offers button {justify-content:space-between;text-align:left;overflow-wrap:anywhere;min-height:52px;padding:12px 18px;border:1px solid var(--line);border-radius:12px;background:white}
+#offers .icon {color:var(--blue)}
+#offers button:enabled:hover {background:var(--tint);border-color:var(--blue)}
 #offers button:disabled { opacity: .6 }

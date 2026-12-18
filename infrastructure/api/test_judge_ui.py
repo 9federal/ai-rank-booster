@@ -7,13 +7,15 @@ import uuid
 from contextlib import closing
 from unittest.mock import patch
 
-from infrastructure.ai_queries.cloud import COST
+from infrastructure.ai_queries import build_attempts
+from infrastructure.ai_queries.cloud import CONFIG, COST
 from infrastructure.database import Store
 from infrastructure.database.judge import Judges
 
 from .check_contract import example
 from .judge import create_judge_app
 from .runner import Services
+from .test_planning import QUESTIONS
 
 ORIGIN = "https://judge.example"
 AUDITS = "/judge/audits"
@@ -190,6 +192,148 @@ class JudgeScreenTests(unittest.TestCase):
         self.result = progress("report", 12, status="done")
         page.wait_for_url(ORIGIN + REPORT)
         self.assertEqual(len(self.posts), 1)
+
+    def test_model_provider_progress_and_failed_attempts(self):
+        page = self.page
+        page.emulate_media(reduced_motion="reduce")
+        self.create = progress("questions") | {
+            "step": "5",
+            "questions": 6,
+            "model": "Test Model",
+        }
+        self.start()
+        page.locator("li.active").filter(
+            has_text="Generating 6 buyer questions"
+        ).wait_for()
+        self.assertIn("Test Model", page.inner_text("li.active"))
+        self.assertNotIn("Grok", page.inner_text("#audit"))
+        bar = page.get_by_role("progressbar", name="Audit progress")
+        self.assertEqual(bar.evaluate("e => [e.value, e.max]"), [2, 6])
+
+        self.result = progress("collecting", 8) | {
+            "questions": 6,
+            "providers": [
+                {
+                    "name": "ChatGPT Search",
+                    "planned": 6,
+                    "completed": 6,
+                    "usable": 6,
+                    "state": "received",
+                },
+                {
+                    "name": "Google AI Overviews",
+                    "planned": 6,
+                    "completed": 2,
+                    "usable": 1,
+                    "state": "submitted",
+                },
+            ],
+        }
+        page.reload()
+        page.wait_for_selector("#meter")
+        self.assertIn("7 usable answers", page.inner_text("#dial-caption"))
+        self.assertEqual(page.locator("#lights .received").count(), 7)
+        self.assertEqual(page.locator("#lights .missing").count(), 1)
+        self.assertEqual(
+            page.locator(".service-count").all_inner_texts(), ["6 of 6", "2 of 6"]
+        )
+        self.assertAlmostEqual(bar.evaluate("e => e.value"), 3 + 8 / 12)
+        for width in (320, 375, 570, 571, 768, 1440):
+            page.set_viewport_size({"width": width, "height": 720})
+            self.assertTrue(
+                page.evaluate("document.body.scrollWidth <= innerWidth"), width
+            )
+        self.result = progress("competitors", 12) | {
+            "step": "9",
+            "competitors": 8,
+            "pages": 1,
+        }
+        page.reload()
+        page.locator("li.active").filter(has_text="8 competitors").wait_for()
+        self.assertIn("1 page", page.inner_text("li.active"))
+        self.assertEqual(bar.evaluate("e => e.value"), 4)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_select_offer_once_then_continue_without_another_start(self):
+        page = self.page
+        self.create = {
+            "id": "test-1",
+            "status": "choosing",
+            "stage": "product",
+            "offers": [{"id": "o1", "name": "First"}, {"id": "o2", "name": "Second"}],
+        }
+        sent = []
+
+        def choose(route):
+            sent.append(route.request.post_data_json)
+            route.fulfill(status=202, json=progress("product") | {"step": "4"})
+
+        page.route(ORIGIN + AUDIT + "/offer", choose)
+        self.start()
+        page.get_by_role("button", name="Second").press("Enter")
+        page.locator("li.active").filter(has_text="what buyers want").wait_for()
+        self.assertEqual(sent, [{"offer_id": "o2"}])
+        self.assertTrue(page.locator("#offers").is_hidden())
+        self.assertEqual(len(self.posts), 1)
+
+    def test_resume_from_pause_and_landing_rechecks_without_new_audit(self):
+        page = self.page
+        self.create = progress("collecting", 2, "failed") | {
+            "message": "A service took longer than expected.",
+            "can_resume": True,
+        }
+        sent = []
+
+        def resume(route):
+            sent.append((route.request.method, route.request.post_data_json))
+            if len(sent) == 1:
+                return route.fulfill(status=409, json={"error": "busy"})
+            return route.abort()
+
+        page.route(ORIGIN + AUDIT + "/resume", resume)
+        self.start()
+        page.get_by_text("A service took longer than expected.").wait_for()
+        page.get_by_role("button", name="Check saved results").click()
+        page.locator("#status").filter(has_text="Another audit").wait_for()
+        page.get_by_role("button", name="Back to website entry").click()
+        page.get_by_role("button", name="Resume workshop.example (2 recorded)").click()
+        page.get_by_text("8/12").wait_for()
+        self.assertEqual(sent, [("POST", {}), ("POST", {})])
+        self.assertEqual(self.reads, 1)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_signed_landing_page_recovers_worker_after_storage_loss(self):
+        self.integrated = True
+        self.start()
+        page = self.page
+        page.get_by_text("Your audit is queued").wait_for()
+        uid = self.judges.active()
+        self.store.claim_cloud(uid, int(time.time()))
+        questions = [
+            {"id": f"q{i}", "text": text} for i, text in enumerate(QUESTIONS, 1)
+        ]
+        batches = {
+            p + ":1": {"id": "private-" + p, "state": "submitted"}
+            for p in CONFIG["providers"]
+        }
+        self.store.update(
+            uid,
+            status="paused",
+            error_code="collection_timeout",
+            stage="7",
+            attempts=build_attempts(questions, **CONFIG),
+            batches=batches,
+        )
+        page.evaluate("sessionStorage.clear()")
+        page.reload()
+        page.get_by_role("button", name="Resume workshop.example").click()
+        page.get_by_text("Waiting for the first answers.", exact=False).wait_for()
+        self.assertNotIn("private-", page.content())
+        self.assertEqual(self.judges.active(), uid)
+        row = self.store.get(uid)
+        self.assertEqual(row["cloud_resumes"], 1)
+        self.assertEqual(row["batches"], batches)
+        self.assertEqual(self.store.usage(), {})
 
     def test_network_loss_requires_explicit_same_key_retry(self):
         self.create = None
