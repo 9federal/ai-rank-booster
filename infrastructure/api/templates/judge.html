@@ -28,7 +28,7 @@
   <main class="wrap">
     <section id="start" aria-labelledby="headline">
       <h1 id="headline">Does AI recommend your business?</h1>
-      <p class="lead">See which brands ChatGPT Search and Google AI Overviews recommend across six buyer questions. Get suggested edits backed by their answers.</p>
+      <p class="lead">See which brands ChatGPT Search and Google AI Overviews recommend. Get suggested edits backed by their answers.</p>
       <div id="saved" hidden>
         <p>Resume an interrupted audit to check saved results. We won’t send the questions again.</p>
         <div id="saved-audits">
@@ -38,6 +38,23 @@
         </div>
       </div>
       <form id="website" novalidate>
+        <fieldset id="depth" aria-describedby="estimate depth-note">
+          <legend>Audit depth</legend>
+          <div class="depth-options">
+            {% for option in depths %}
+            <label>
+              <input class="sr" type="radio" name="depth" value="{{ option.depth }}"
+                data-questions="{{ option.questions }}" data-attempts="{{ option.attempts }}"
+                data-credits="{{ option.credits }}"{% if option.depth == 1 %} checked{% endif %}>
+              <span>{{ option.name }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <div role="status" aria-atomic="true">
+            <p id="estimate"></p>
+            <p id="depth-note"></p>
+          </div>
+        </fieldset>
         <label for="url">Website URL</label>
         <div class="entry">
           <div class="field">

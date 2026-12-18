@@ -15,12 +15,14 @@
   const validId = id => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
   const errors = {
     invalid_url: "Enter a public HTTPS address, such as https://yourwebsite.com.",
-    busy: "Another audit is in progress. Try again shortly or explore the saved demo.",
-    budget_exhausted: "The live audit limit has been reached. You can still explore the saved demo.",
+    busy: "The queue is full. All five audit slots are taken. Try again shortly or explore the saved demo.",
+    budget_exhausted: "The live audit limit for this depth has been reached. Try a smaller audit or explore the saved demo.",
+    invalid_depth: "Choose an audit depth from Quick through Research 5.",
+    review_limit: "The research request limit has been reached. You can still try a live audit.",
     user_limit: "This session has reached its audit limit. You can still explore the saved demo.",
     stopped: "Live audits are paused. Explore the saved demo instead.",
     unavailable: "Live audits are unavailable right now. Try again later or explore the saved demo.",
-    conflict: "This request belongs to a different website. Check the address before continuing.",
+    conflict: "This request belongs to a different website or audit depth. Check your selection.",
     page_unavailable: "GeoLab couldn’t read the page. Check that it’s public and works without signing in.",
     no_usable_answers: "The services returned no usable answers. There’s no recommendation rate to show.",
     submission_unknown: "A service did not confirm receipt. GeoLab stopped to avoid sending the questions twice.",
@@ -28,6 +30,31 @@
     interrupted: "The audit was interrupted. You can still explore the saved demo."
   };
   let pending, audit, timer, sending = false, reading = false, choosing = false, failures = 0;
+  const depths = $("website").elements.namedItem("depth");
+  const liveHint = $("hint").textContent;
+  const notes = [
+    "One buyer goal. Each service answers each question once.",
+    "One buyer goal. Ask each question twice to see how consistent the answers are.",
+    "Explore up to two buyer goals, with two runs per service.",
+    "Explore up to three buyer goals, with two runs per service.",
+    "No operator is currently available. Save a request for later review. No audit will start and no credits will be used."
+  ];
+
+  function showDepth() {
+    const option = $("depth").querySelector(":checked");
+    const depth = Number(option.value);
+    const {questions, attempts, credits} = option.dataset;
+    const prefix = depth === 5 ? "Proposed study · " : depth > 2 ? "Up to " : "";
+    $("estimate").textContent = prefix + questions + " questions · "
+      + Number(attempts).toLocaleString("en-US") + " AI requests"
+      + (depth === 5 ? " · 6 services" : " · " + credits + " GeoLab credits");
+    $("depth-note").textContent = notes[depth - 1];
+    $("analyze").textContent = depth === 5 ? "Request review" : "Analyze Website";
+    $("hint").textContent = depth === 5
+      ? "Only the public page URL will be saved for the operator. Remove query parameters and avoid personal data."
+      : liveHint;
+  }
+  $("depth").addEventListener("change", () => { startError(""); showDepth(); });
 
   // Keep the request key across an interrupted submission. After acceptance
   // only the audit ID and display hostname are needed for status checks.
@@ -242,7 +269,8 @@
               return;
             }
             $("status").textContent = result.data.error === "busy"
-              ? "Another audit is in progress. Try selecting your offer again shortly."
+              ? errors.busy
+              : result.data.error === "budget_exhausted" ? errors.budget_exhausted
               : "Check the audit status before selecting again.";
             if (result.data.error === "busy") {
               for (const option of choices.children) option.disabled = false;
@@ -274,7 +302,9 @@
     $("stages").hidden = $("step-count").hidden = $("progress").hidden = false;
     const reached = Math.max(0, index);
     const count = done ? stages.length : reached + 1;
-    $("step-count").textContent = queued && !reached ? "Waiting to start" : `Step ${count} of ${stages.length}`;
+    const position = queued && Number.isInteger(data.queue_position) ? data.queue_position : 0;
+    $("step-count").textContent = position ? `Queue position ${position}`
+      : queued ? "Waiting to start" : `Step ${count} of ${stages.length}`;
     // Measure completed steps, including the fraction of attempts recorded.
     // Waiting on the network never advances the bar.
     $("progress").max = stages.length;
@@ -282,7 +312,8 @@
       (stage === "collecting" && planned ? completed / planned : 0);
     $("progress").setAttribute("aria-valuetext", $("step-count").textContent +
       (stage === "collecting" ? `, ${completed} of ${planned} attempts recorded` : ""));
-    const questions = data.questions > 0 ? data.questions + " " : "";
+    const estimated = (data.depth || 1) > 2 && reached < 3 && !done;
+    const questions = data.questions > 0 ? (estimated ? "up to " : "") + data.questions + " " : "";
     const finished = {
       reading: "Read your website",
       product: "Identified your product",
@@ -332,7 +363,9 @@
       return;
     }
     $("audit-title").textContent = queued ? "Your audit is queued" : "Analyzing your website";
-    const message = queued ? "The audit will start automatically." : "Your report will open automatically when it’s ready.";
+    const message = position > 1
+      ? `${position - 1} ${position === 2 ? "audit" : "audits"} ahead of you. Your audit will start automatically.`
+      : queued ? "The audit will start automatically." : "Your report will open automatically when it’s ready.";
     if ($("status").textContent !== message) $("status").textContent = message;
     document.title = $("audit-title").textContent + " · GeoLab";
     schedule(stage === "collecting" ? 3500 : 1800);
@@ -374,16 +407,19 @@
     }
     const site = website($("url").value);
     if (!site) return startError(errors.invalid_url, true);
-    if (pending?.url !== site.url) pending = {key: crypto.randomUUID(), url: site.url};
+    const depth = Number(depths.value);
+    if (pending?.url !== site.url || pending.depth !== depth) {
+      pending = {key: crypto.randomUUID(), url: site.url, depth};
+    }
     remember(pending);
-    sending = $("analyze").disabled = $("url").readOnly = true;
-    $("analyze").textContent = "Starting…";
+    sending = $("depth").disabled = $("analyze").disabled = $("url").readOnly = true;
+    $("analyze").textContent = depth === 5 ? "Saving…" : "Starting…";
     startError("");
     try {
       const {response, data} = await request(endpoint, {
         method: "POST",
         headers: {"Content-Type": "application/json", "Idempotency-Key": pending.key},
-        body: JSON.stringify({url: site.url})
+        body: JSON.stringify({url: site.url, depth})
       });
       if (!response.ok) {
         if ([401, 403, 413].includes(response.status)) {
@@ -400,6 +436,14 @@
         return;
       }
       if (!validId(data.id)) throw new Error("Missing audit ID");
+      if (depth === 5) {
+        if (data.status !== "review_requested") throw new Error("Unconfirmed review");
+        pending = null;
+        audit = {id: data.id, host: site.host};
+        showAudit();
+        finish("Research request saved", "Your URL is in the operator’s review queue. No operator is currently available. No audit has started and no credits were used.", false);
+        return;
+      }
       audit = {id: data.id, host: site.host};
       remember(audit);
       pending = null;
@@ -407,10 +451,10 @@
       try { render(data); }
       catch { check(); }
     } catch {
-      startError("GeoLab couldn’t confirm the request. Submit the same address again to check it with the original request key.");
+      startError("GeoLab couldn’t confirm the request. Submit the same address and depth again to check it with the original request key.");
     } finally {
-      sending = $("analyze").disabled = $("url").readOnly = false;
-      $("analyze").textContent = "Analyze Website";
+      sending = $("depth").disabled = $("analyze").disabled = $("url").readOnly = false;
+      showDepth();
     }
   });
 
@@ -429,7 +473,7 @@
         method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"
       });
       if (response.ok) return render(data);
-      if (["busy", "unavailable", "stopped"].includes(data.error)) {
+      if (["busy", "unavailable", "stopped", "budget_exhausted"].includes(data.error)) {
         finish("Audit paused", errors[data.error], true, true, Number(button.dataset.completed) || 0);
         return;
       }
@@ -465,8 +509,11 @@
     showAudit();
     check();
   } else if (typeof saved?.url === "string" && website(saved.url)?.url === saved.url && validId(saved.key)) {
-    pending = saved;
+    depths.value = String(saved.depth ?? 1);
+    if (!depths.value) depths.value = "1";
+    pending = {...saved, depth: Number(depths.value)};
     $("url").value = saved.url;
     startError("The previous request wasn’t confirmed. Submit the same address to check it.");
   } else if (saved) remember(null);
+  showDepth();
 })();

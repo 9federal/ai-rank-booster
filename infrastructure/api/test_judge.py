@@ -6,13 +6,20 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import business_logic
 from infrastructure.ai_queries import ProviderPaused, normalize_answer
-from infrastructure.ai_queries.cloud import CONFIG, COST, CloudWorker
+from infrastructure.ai_queries.cloud import (
+    CONFIG,
+    COST,
+    CloudWorker,
+    budget,
+    live_config,
+)
 from infrastructure.database import Store
-from infrastructure.database.judge import MAX_RUNS, Judges
+from infrastructure.database.judge import MAX_ACTIVE, MAX_RUNS, Judges
 from infrastructure.integrations import olostep
 from infrastructure.integrations.codex import AnalysisUnavailable
 
@@ -165,6 +172,116 @@ class JudgeTest(unittest.TestCase):
             }],
         }
 
+    def test_live_depths_dispatch_each_wave_once_and_aggregate_all_answers(self):
+        now = int(time.time())
+        self.enterContext(patch("infrastructure.ai_queries.cloud.time", SimpleNamespace(time=lambda: now)))
+
+        def analysis(task, data):
+            if "offers" in data and "jobs" not in data:
+                job = outputs()[1]["jobs"][0]
+                return {"jobs": [dict(job, job_id=f"j{i}", core_job=f"Book room for event {i}") for i in range(3)]}
+            if "jobs" in data and "offers" in data:
+                return {"prompts": [
+                    dict(prompt, job_id=job["job_id"], prompt_id=f"p{i}_{n}",
+                         text=prompt["text"].replace("Wien", f"Wien for event {i}"))
+                    for i, job in enumerate(data["jobs"])
+                    for n, prompt in enumerate(outputs()[2]["prompts"][:6])
+                ]}
+            if "answers" in data:
+                self.assertLessEqual(len(data["answers"]), 12)
+                if not any(a["id"] == "a1" for a in data["answers"]):
+                    if "offer" in data:
+                        return {"items": []}
+                    return {"classifications": {
+                        a["id"]: {"first": None, "also_recommended": []} for a in data["answers"]
+                    }, "comparison": {}, "actions": []}
+            return self.analysis(task, data)
+
+        self.services.generate.side_effect = analysis
+        for depth, count, credits in [(2, 24, 96), (3, 48, 192), (4, 72, 288)]:
+            with self.subTest(depth=depth):
+                client = self.visitor()
+                before = self.store.usage()
+                response = self.start(client=client, depth=depth)
+                self.assertEqual(response.json["planned"], count)
+                uid = response.json["id"]
+                self.assertEqual(self.start(client=client, depth=1).status_code, 409)
+                for i in range(4):
+                    row = self.run_job(uid)
+                    if i < 3:
+                        self.assertEqual(row.get("error_code"), "cloud_poll")
+                        self.assertFalse(CloudWorker(self.store, self.services).run_once(uid))
+                        now += 60
+                self.assertEqual(row["status"], "done", row.get("error_code"))
+                self.assertEqual(row["report"]["coverage"]["ok"], count)
+                self.assertEqual(self.store.usage()["olostep"] - before.get("olostep", 0), credits)
+                self.assertEqual(len(row["batches"]), 4)
+                self.assertEqual(self.get(f"{AUDITS}/{uid}/report", client).status_code, 200)
+                validate_audit(row)
+        self.assertEqual(self.submit.call_count, 12)
+
+    def test_review_is_private_idempotent_and_never_becomes_a_live_audit(self):
+        path = "/internal/research-requests"
+        self.services.limits.clear()
+        response = self.start(depth=5)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json["status"], "review_requested")
+        self.assertEqual(self.start(depth=5).json, response.json)
+        self.assertEqual(self.start(depth=4).status_code, 409)
+        self.assertEqual(self.get(path).status_code, 404)
+        requests = self.get(path, **self.admin).json["requests"]
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["url"], sample.URL)
+        self.assertNotIn("owner_hash", requests[0])
+        self.assertIsNone(self.judges.active())
+        self.assertEqual(self.store.usage(), {})
+        self.assertEqual(self.store.recent(), [])
+        self.services.fetch.assert_not_called()
+        self.services.generate.assert_not_called()
+        self.submit.assert_not_called()
+        for value in (0, 6, True, 1.0, "4", None, [], {}):
+            self.assertEqual(self.start(depth=value).status_code, 422)
+
+    def test_queue_budget_accounts_for_waiting_jobs_and_releases_capacity(self):
+        self.services.limits.update(budget(live_config(4)))
+        first = self.admit(depth=4)
+        self.assertEqual(self.start("second").json["error"], "budget_exhausted")
+        self.assertEqual(self.store.usage(), {})
+        self.services.fetch.side_effect = lambda url: {"url": url, "status": "error"}
+        self.assertEqual(self.run_job(first)["status"], "failed")
+        self.services.limits["pages"] += 1
+        self.assertEqual(self.start("second").status_code, 202)
+
+    def test_at_most_five_active_across_connections_and_no_overflow_spending(self):
+        self.assertEqual(MAX_ACTIVE, 5)
+        with self.assertRaises(ValueError):
+            Judges(self.store, self.services, max_active=6)
+        barrier = threading.Barrier(7)
+        clients = []
+        for _ in range(7):
+            other = Store(self.store._db._dsn)
+            self.addCleanup(other.close)
+            clients.append(self.visitor(create_judge_app(Judges(other, self.services), ORIGIN, self.secret)))
+
+        def start(client):
+            barrier.wait(timeout=5)
+            return self.start(client=client)
+
+        with ThreadPoolExecutor(max_workers=7) as pool:
+            responses = list(pool.map(start, clients))
+        accepted = [(r.json["id"], c) for r, c in zip(responses, clients, strict=True) if r.status_code == 202]
+        self.assertEqual(len(accepted), 5)
+        self.assertEqual(sum(r.json.get("error") == "busy" for r in responses), 2)
+        ordered = sorted((self.get(f"{AUDITS}/{uid}", c).json["queue_position"], uid) for uid, c in accepted)
+        self.assertEqual([p for p, _ in ordered], [1, 2, 3, 4, 5])
+        self.assertEqual(self.store.usage(), {})
+        self.assertEqual(self.start("review", depth=5).status_code, 202)
+        self.assertEqual(self.run_job(ordered[0][1])["status"], "done")
+        self.assertEqual(self.judges.active(), ordered[1][1])
+        self.assertEqual(self.start("waiting").json["queue_position"], 5)
+        self.assertEqual(self.start("overflow").status_code, 409)
+        self.assertEqual(self.submit.call_count, 2)
+
     def test_offer_selection_is_private_and_never_reruns_extraction(self):
         self.multiple = True
         uid = self.admit()
@@ -253,6 +370,7 @@ class JudgeTest(unittest.TestCase):
                 "completed": 12,
                 "step": "14",
                 "questions": 6,
+                "depth": 1,
                 "model": "GLM 5.3",
                 "competitors": 1,
                 "pages": 1,
@@ -322,6 +440,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.collect.call_count, 2)
 
     def test_double_submit_normalization_conflict_and_partial_report(self):
+        self.configure(max_active=1)
         self.partial = True
         uid = self.admit()
         repeat = self.start(url=sample.URL + "#section")
@@ -349,7 +468,7 @@ class JudgeTest(unittest.TestCase):
         )
 
     def test_owner_can_recover_zero_answers_from_existing_receipts(self):
-        self.configure(per_user=1)
+        self.configure(per_user=1, max_active=1)
         uid = self.admit()
         self.collect.side_effect = ProviderPaused("batch_mismatch")
         failed = self.run_job(uid)
@@ -505,9 +624,10 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.store.usage(), {**COST, "pages": 2})
 
     def race(self, *, shared_cookie):
+        self.configure(max_active=1)
         other = Store(self.store._db._dsn)
         self.addCleanup(other.close)
-        app = create_judge_app(Judges(other, self.services), ORIGIN, self.secret)
+        app = create_judge_app(Judges(other, self.services, max_active=1), ORIGIN, self.secret)
         second = self.visitor(app)
         if shared_cookie:
             second.set_cookie(
@@ -538,6 +658,7 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(a.json, b.json)
 
     def test_admin_stop_halts_polling_persists_and_preserves_receipts(self):
+        self.configure(max_active=1)
         uid = self.admit()
         self.collect.side_effect = None
         self.collect.return_value = None

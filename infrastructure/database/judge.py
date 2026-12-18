@@ -1,31 +1,49 @@
-"""One private pilot per admission. Owner binding and quotas share the queue transaction."""
+"""Private judge admissions. Owner binding, queue slots and budgets share a lock."""
+
+import json
+import secrets
+import time
 
 from infrastructure import rate_limits
-from infrastructure.ai_queries.cloud import CONFIG, COST
+from infrastructure.ai_queries.cloud import budget, groups, live_config
 
 from . import _digest, _get, _patch
 
 _ACTIVE = """SELECT a.audit_id FROM geolab_audits a JOIN geolab_judges j ON j.audit_id=a.audit_id
     WHERE a.status IN ('queued','running') OR (a.status='paused' AND a.error_code='cloud_poll')"""
 MAX_RUNS = 50
+MAX_ACTIVE = 5
+_QUEUE = (
+    _ACTIVE
+    + """ ORDER BY CASE a.status WHEN 'running' THEN 0
+    WHEN 'paused' THEN 1 ELSE 2 END, a.created_ns, a.audit_id"""
+)
 _READ_FAILURES = {"batch_mismatch", "invalid_response", "collection_timeout"}
 
 
 def can_collect(audit):
     """Only reopen an interrupted read, never a dispatch or a model call."""
     batches = audit.get("batches", {})
+    config = audit.get("config", {})
+    try:
+        if config != live_config(config.get("depth")):
+            return False
+    except ValueError:
+        return False
     return (
         audit["status"] == "paused"
         and audit["stage"] == "7"
         and audit.get("error_code") in _READ_FAILURES
-        and audit.get("config") == CONFIG
         and bool(audit.get("cloud_fence"))
         and not audit.get("cloud_pending")
         and not audit.get("cloud_collection_closed")
         and not audit.get("cloud_outputs")
         and audit.get("cloud_resumes", 0) < 2
-        and len(audit.get("attempts", [])) == COST["survey"]
-        and batches.keys() == {p + ":1" for p in CONFIG["providers"]}
+        and len(audit.get("attempts", []))
+        == budget(config, len(audit["plan"]["questions"]) if "plan" in audit else None)[
+            "survey"
+        ]
+        and batches.keys() == {group for group, _, _ in groups(config)}
         and all(
             b.get("id") and b["state"] in {"submitted", "received"}
             for b in batches.values()
@@ -39,16 +57,27 @@ class Rejected(Exception):
 
 
 class Judges:
-    def __init__(self, store, services, *, max_runs=MAX_RUNS, per_user=2):
-        if not 1 <= max_runs <= MAX_RUNS or not 1 <= per_user <= MAX_RUNS:
+    def __init__(
+        self, store, services, *, max_runs=MAX_RUNS, per_user=2, max_active=MAX_ACTIVE
+    ):
+        if (
+            not 1 <= max_runs <= MAX_RUNS
+            or not 1 <= per_user <= MAX_RUNS
+            or not 1 <= max_active <= MAX_ACTIVE
+        ):
             raise ValueError("invalid limits")
         self.store, self.services = store, services
         self.max_runs, self.per_user = max_runs, per_user
+        self.max_active = max_active
         with store._db.transaction(write=True) as run:
             run("""CREATE TABLE IF NOT EXISTS geolab_judges (
                 audit_id TEXT PRIMARY KEY NOT NULL REFERENCES geolab_audits(audit_id),
                 owner_hash TEXT NOT NULL, request_hash TEXT UNIQUE NOT NULL)""")
             run("CREATE TABLE IF NOT EXISTS geolab_stop (id INTEGER PRIMARY KEY)")
+            run("""CREATE TABLE IF NOT EXISTS geolab_research_requests (
+                id TEXT PRIMARY KEY NOT NULL, owner_hash TEXT NOT NULL,
+                request_hash TEXT UNIQUE NOT NULL, url TEXT NOT NULL,
+                created_ns BIGINT NOT NULL)""")
             if self._stopped(run):
                 services.halted.set()
 
@@ -68,39 +97,113 @@ class Judges:
                 + ")"
             )
 
-    def start(self, owner, key, url):
+    def _check_capacity(self, run, config, uid=None):
+        """Include pending work without charging it twice after actual reservations."""
+        active = run(
+            "SELECT audit_id, config FROM geolab_audits WHERE audit_id IN ("
+            + _ACTIVE
+            + ")"
+        ).fetchall()
+        if len(active) >= self.max_active:
+            raise Rejected("busy")
+        used = rate_limits.usage(run)
+        pending = [(row["audit_id"], json.loads(row["config"])) for row in active]
+        for audit_id, selected in [*pending, (uid, config)]:
+            reserved = (
+                {
+                    row["kind"]: row["amount"]
+                    for row in run(
+                        "SELECT kind, amount FROM geolab_reservations WHERE audit_id=?",
+                        (audit_id,),
+                    )
+                }
+                if audit_id
+                else {}
+            )
+            for kind, amount in budget(selected).items():
+                used[kind] = used.get(kind, 0) + max(0, amount - reserved.get(kind, 0))
+                if used[kind] > self.services.limits.get(kind, 0):
+                    raise Rejected("budget_exhausted")
+
+    def position(self, uid):
+        with self.store._db.transaction() as run:
+            return next(
+                (i for i, row in enumerate(run(_QUEUE), 1) if row["audit_id"] == uid),
+                None,
+            )
+
+    def research_requests(self):
+        with self.store._db.transaction() as run:
+            return [
+                {
+                    "id": row["id"],
+                    "url": row["url"],
+                    "depth": 5,
+                    "created_at": row["created_ns"] // 1_000_000_000,
+                }
+                for row in run(
+                    "SELECT id, url, created_ns FROM geolab_research_requests ORDER BY created_ns"
+                )
+            ]
+
+    def _request_review(self, run, owner, fingerprint, url):
+        # A review request has no audit row, provider schedule or worker entry.
+        counts = run(
+            """SELECT COUNT(*) AS n, SUM(CASE WHEN owner_hash=? THEN 1 ELSE 0 END) AS personal
+               FROM geolab_research_requests""",
+            (owner,),
+        ).fetchone()
+        if counts["n"] >= self.max_runs or (counts["personal"] or 0) >= self.per_user:
+            raise Rejected("review_limit")
+        uid = secrets.token_urlsafe(16)
+        run(
+            """INSERT INTO geolab_research_requests (id,owner_hash,request_hash,url,created_ns)
+               VALUES (?,?,?,?,?)""",
+            (uid, owner, fingerprint, url, time.time_ns()),
+        )
+        return {"id": uid, "status": "review_requested", "depth": 5}
+
+    def start(self, owner, key, url, depth=1):
+        if type(depth) is not int or not 1 <= depth <= 5:
+            raise Rejected("invalid_depth")
         fingerprint = _digest("judge/" + owner + "/" + key)
         with self.store._db.transaction(write=True) as run:
+            review = run(
+                "SELECT id, url FROM geolab_research_requests WHERE owner_hash=? AND request_hash=?",
+                (_digest(owner), fingerprint),
+            ).fetchone()
+            if review:
+                if depth != 5 or review["url"] != url:
+                    raise Rejected("conflict")
+                return {"id": review["id"], "status": "review_requested", "depth": 5}
             row = run(
                 "SELECT audit_id FROM geolab_judges WHERE owner_hash=? AND request_hash=?",
                 (_digest(owner), fingerprint),
             ).fetchone()
             if row:
                 audit = _get(run, row["audit_id"])
-                if audit["url"] != url:
+                if audit["url"] != url or audit["config"]["depth"] != depth:
                     raise Rejected("conflict")
                 return audit
             if self._stopped(run):
                 raise Rejected("stopped")
+            if depth == 5:
+                return self._request_review(run, _digest(owner), fingerprint, url)
+            config = live_config(depth)
             if not self.services.olostep_enabled() or not self.services.generate:
                 raise Rejected("unavailable")
-            if run(_ACTIVE).fetchone():
-                raise Rejected("busy")
+            self._check_capacity(run, config)
             counts = run(
                 """SELECT COUNT(*) AS n, SUM(CASE WHEN owner_hash=? THEN 1 ELSE 0 END) AS personal
                             FROM geolab_judges""",
                 (_digest(owner),),
             ).fetchone()
-            used = rate_limits.usage(run)
-            if counts["n"] >= self.max_runs or any(
-                used.get(k, 0) + cost > self.services.limits.get(k, 0)
-                for k, cost in COST.items()
-            ):
+            if counts["n"] >= self.max_runs:
                 raise Rejected("budget_exhausted")
             if (counts["personal"] or 0) >= self.per_user:
                 raise Rejected("user_limit")
             audit = self.store._insert_in(
-                run, fingerprint, {"url": url, "config": CONFIG, "mode": "manual"}
+                run, fingerprint, {"url": url, "config": config, "mode": "manual"}
             )
             run(
                 "INSERT INTO geolab_judges (audit_id,owner_hash,request_hash) VALUES (?,?,?)",
@@ -165,8 +268,7 @@ class Judges:
                 or not self.services.generate
             ):
                 raise Rejected("unavailable")
-            if run(_ACTIVE).fetchone():
-                raise Rejected("busy")
+            self._check_capacity(run, audit["config"], uid)
             # The worker revalidates the frozen schedule and both receipts before
             # collecting. Reuse its polling state so no new admission is needed.
             _patch(
@@ -186,10 +288,10 @@ class Judges:
     def choose(self, owner, uid, selection):
         """Re-admit only this visitor's paused audit, without creating another run."""
         with self.store._db.transaction(write=True) as run:
-            if self._stopped(run) or run(_ACTIVE).fetchone():
+            if self._stopped(run):
                 raise Rejected("busy")
             row = run(
-                """SELECT a.stage, a.status, a.error_code, a.metadata FROM geolab_audits a
+                """SELECT a.stage, a.status, a.error_code, a.metadata, a.config FROM geolab_audits a
                    JOIN geolab_judges j ON j.audit_id = a.audit_id
                    WHERE a.audit_id = ? AND j.owner_hash = ?
                    AND a.status = 'paused' AND a.error_code = 'awaiting_offer'""",
@@ -197,13 +299,14 @@ class Judges:
             ).fetchone()
             if not row:
                 raise Rejected("conflict")
+            self._check_capacity(run, json.loads(row["config"]), uid)
             _patch(run, uid, row, dict(selection, status="queued", error_code=None))
 
     def active(self):
         with self.store._db.transaction() as run:
             if self._stopped(run):
                 return None
-            row = run(_ACTIVE).fetchone()
+            row = run(_QUEUE).fetchone()
             return row["audit_id"] if row else None
 
     def finished(self):

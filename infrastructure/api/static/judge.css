@@ -11,6 +11,28 @@
 .landing #headline {font-size:clamp(48px,4.35vw,64px);line-height:1.04;letter-spacing:-.054em;text-wrap:balance}
 .lead {font-size:clamp(17px,1.4vw,19px);color:var(--sub);margin:22px 0 32px;max-width:48ch;line-height:1.52}
 #website label {font-size:14px;font-weight:600}
+#depth {min-width:0;margin:0 0 20px;border:0;padding:0}
+#depth legend {padding:0;font-size:14px;font-weight:600}
+.depth-options {
+  display:grid;grid-template-columns:repeat(4,1fr) 1.3fr;gap:3px;
+  padding:4px;margin:8px 0 10px;background:#e4ebf6;border-radius:13px
+}
+.depth-options label {display:grid;position:relative;cursor:pointer;min-width:0}
+.depth-options span {
+  display:grid;place-items:center;min-height:40px;padding:4px 2px;border-radius:9px;
+  color:var(--sub);text-align:center;line-height:1.2
+}
+.depth-options label:hover span {color:var(--blue)}
+.depth-options :checked+span {background:white;color:var(--blue);box-shadow:0 1px 4px #14285622}
+.depth-options :focus-visible+span {outline:3px solid var(--blue);outline-offset:1px}
+#estimate {font-size:14px;font-weight:600}
+#depth-note {margin-top:3px;font-size:13px;line-height:1.45;color:var(--sub)}
+#depth:has([value="5"]:checked) #depth-note {color:var(--amber)}
+@media (max-width:460px) {
+  .depth-options {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .depth-options label:last-child {grid-column:1/-1}
+  .depth-options span {font-size:13px}
+}
 #saved {background:var(--tint);border-radius:12px;padding:14px 18px 8px;margin-bottom:20px;font-size:15px}
 #saved button {color:var(--blue);font-weight:600;text-align:left;overflow-wrap:anywhere;min-height:44px}
 #saved button:hover {text-decoration:underline}
@@ -85,7 +107,7 @@
 .service-name {display:flex;align-items:center;gap:8px;color:var(--ink);font-weight:580}
 .service-name .provider {width:18px;height:18px}
 .service-count {text-align:right;font-size:13px}
-.ticks {display:flex;gap:4px}
+.ticks {display:flex;gap:clamp(1px,.35vw,4px);min-width:0}
 #lights i {flex:1;border-radius:4px;height:7px;background:var(--line)}
 #lights i.received {background:var(--blue)}
 #lights i.missing {background:var(--amber)}

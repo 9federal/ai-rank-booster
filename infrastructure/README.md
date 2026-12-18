@@ -4,7 +4,7 @@
 |---|---|
 | Try GeoLab offline | Open the [fictional demo](demo.html) in a browser. |
 | Inspect each step or import an audit | Run the [local operator console](#first-run). It includes a queue, one worker and private storage. |
-| Let a judge try a public website | The [cloud judge profile](deployment/cloud.md) accepts a public HTTPS URL without registration. An enabled worker runs a 12-attempt audit. The report opens in the same browser session. The demo remains available when live calls are off. |
+| Let a judge try a public website | The [cloud judge profile](deployment/cloud.md) accepts a public HTTPS URL without registration. Depths 1–4 run up to 12, 24, 48 or 72 attempts. Research 5 saves a request for operator review without starting a survey. The report opens in the same browser session. The demo remains available when live calls are off. |
 | Publish selected results from an existing audit | The [Render report server](deployment/render.md) imports finished v1 JSON and serves expiring snapshots. It runs no audit worker. |
 | Study a reviewed question bank | Use the [research CLI](ai_queries/research.md) for depths 5–14. It has separate storage, approvals and exports. |
 

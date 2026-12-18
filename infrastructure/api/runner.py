@@ -219,14 +219,14 @@ class Audit:
             task = skills[step]
             depth = self.data["config"].get("depth")
             if step == "jobs" and depth and self.business is not None:
-                task += (
-                    f"\nThis audit permits at most {max(1, depth - 1)} jobs in total."
-                )
+                task += f"\nThis audit permits at most {max(1, depth - 1)} jobs in total."
+                if self.services.cloud:
+                    task += " Use that many only when the page supports distinct buyer goals."
             result = self.generate(task, planning.planning_input(self.data))
             try:
                 fields = planning.checkpoint(self.data, step, result)
                 if self.services.cloud and step == "jobs":
-                    fields["jtbd"]["jobs"] = fields["jtbd"]["jobs"][:1]
+                    fields["jtbd"]["jobs"] = fields["jtbd"]["jobs"][:max(1, depth - 1)]
             except ValueError as exc:
                 # Permit a manual correction at this exact checkpoint. A model
                 # response or a validation trace must never appear in the logs.

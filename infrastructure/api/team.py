@@ -1,4 +1,4 @@
-"""Bridge the team's existing callbacks to a single six-question cloud run."""
+"""Bridge the team's existing callbacks to a bounded cloud audit."""
 
 from __future__ import annotations
 
@@ -12,6 +12,62 @@ from infrastructure.url_intake import normalize_url
 from .contracts import _canonical, question_key, require
 
 _SKILLS = Path(__file__).resolve().parents[2] / "business_logic"
+
+
+def generate_in_batches(task, payload, generate, size):
+    """Keep all classifications, with one consistent set of page facts and edits."""
+    answers = payload["answers"]
+    chunks = [answers[i : i + size] for i in range(0, len(answers), size)]
+    if "coverage" not in payload:
+        items = []
+        for chunk in chunks:
+            result = generate(task, {**payload, "answers": chunk})
+            require(
+                isinstance(result, dict)
+                and set(result) == {"items"}
+                and isinstance(result["items"], list),
+                "invalid_extraction",
+            )
+            ids = {a["id"] for a in chunk}
+            items.extend(
+                item
+                for item in result["items"]
+                if isinstance(item, dict) and item.get("answer_id") in ids
+            )
+        return {"items": items}
+
+    # Page fact indexes are local to one response. Ask for edits once, on
+    # the group with the most competitor evidence, to avoid mixing indexes.
+    cited = {aid for rival in payload["competitors"] for aid in rival["answer_ids"]}
+    focus = max(chunks, key=lambda group: sum(a["id"] in cited for a in group))
+    classifications = {}
+    for chunk in chunks:
+        part = {
+            **payload,
+            "answers": chunk,
+            "coverage": {
+                "ok": len(chunk),
+                "planned": len(chunk),
+                "no_overview": 0,
+                "error": 0,
+            },
+        }
+        instruction = task
+        if chunk is not focus:
+            part["pages"] = {}
+            instruction += "\nOnly classify these answers. Return an empty comparison and no actions."
+        result = generate(instruction, part)
+        require(
+            isinstance(result, dict)
+            and set(result) == {"classifications", "comparison", "actions"}
+            and isinstance(result["classifications"], dict)
+            and set(result["classifications"]) == {a["id"] for a in chunk},
+            "invalid_report_answers",
+        )
+        classifications.update(result["classifications"])
+        if chunk is focus:
+            evidence = result
+    return {**evidence, "classifications": classifications}
 
 
 def ranked_competitors(callback, offer, answers, generate):
@@ -200,7 +256,7 @@ class Team:
                 "offers": _instruction("offer_identification"),
                 "jobs": _instruction("jtbd_analysis")
                 + (
-                    "\nReturn only the strongest supported job for the selected offer. "
+                    "\nRank distinct supported jobs for the selected offer, strongest first. "
                     "Copy its exact offer_id. Only use populated field names as source_refs."
                 ),
                 "prompts": _instruction("prompt_generation")

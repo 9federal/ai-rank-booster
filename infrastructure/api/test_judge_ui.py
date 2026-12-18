@@ -123,6 +123,45 @@ class JudgeScreenTests(unittest.TestCase):
         self.page.get_by_label("Website URL").fill("https://workshop.example/rooms")
         self.page.get_by_role("button", name="Analyze Website").click()
 
+    def test_depth_choices_and_research_request_without_audit(self):
+        self.integrated = True
+        page = self.page
+        self.assertEqual(page.get_by_role("radio").count(), 5)
+        for choice, count in (("Quick", "12"), ("Repeat", "24"), ("Two jobs", "48"),
+                              ("Pilot", "72"), ("Research 5", "1,728")):
+            page.locator("#depth label").filter(has_text=choice).click()
+            self.assertIn(f"{count} AI requests", page.inner_text("#estimate"))
+        self.assertIn("No operator", page.inner_text("#depth-note"))
+        page.fill("#url", "example.org")
+        page.get_by_role("button", name="Request review").click()
+        page.get_by_text("Research request saved", exact=True).wait_for()
+        self.assertEqual(len(self.judges.research_requests()), 1)
+        self.assertIsNone(self.judges.active())
+        self.assertEqual(self.store.usage(), {})
+        self.assertTrue(page.locator("#progress").is_hidden())
+        page.locator("#reset").click()
+        page.locator("#depth label").filter(has_text="Quick").click()
+        self.start()
+        page.get_by_text("Your audit is queued").wait_for()
+        self.assertIsNotNone(self.judges.active())
+
+    def test_depth_retry_restores_selection_and_queue_position(self):
+        page = self.page
+        page.locator("#depth label").filter(has_text="Pilot").click()
+        self.create = None
+        self.start()
+        page.locator("#start-error").wait_for()
+        page.reload()
+        self.assertTrue(page.get_by_role("radio", name="Pilot").is_checked())
+        self.create = progress("reading", status="queued") | {
+            "queue_position": 4, "depth": 4, "questions": 18, "planned": 72
+        }
+        self.start()
+        page.get_by_text("Queue position 4").wait_for()
+        self.assertIn("3 audits ahead", page.inner_text("#status"))
+        self.assertEqual(self.posts[0], self.posts[1])
+        self.assertEqual(self.posts[0][1]["depth"], 4)
+
     def test_judge_session_and_real_queue(self):
         self.integrated = True
         self.assertEqual(
@@ -195,7 +234,7 @@ class JudgeScreenTests(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
         key, body = self.posts[0]
         self.assertEqual(uuid.UUID(key).version, 4)
-        self.assertEqual(body, {"url": "https://workshop.example/rooms"})
+        self.assertEqual(body, {"url": "https://workshop.example/rooms", "depth": 1})
         self.result = progress("competitors", 12)
         page.reload()
         page.wait_for_selector("[data-stage=competitors][aria-current=step]")
@@ -305,7 +344,7 @@ class JudgeScreenTests(unittest.TestCase):
         self.start()
         page.get_by_text("A service took longer than expected.").wait_for()
         page.get_by_role("button", name="Check saved results").click()
-        page.locator("#status").filter(has_text="Another audit").wait_for()
+        page.locator("#status").filter(has_text="queue is full").wait_for()
         page.get_by_role("button", name="Back to website entry").click()
         page.get_by_role("button", name="Resume workshop.example (2 recorded)").click()
         page.get_by_text("8/12").wait_for()
@@ -394,7 +433,7 @@ class JudgeScreenTests(unittest.TestCase):
         self.assertIn("Olostep", page.inner_text("#hint"))
         self.assertEqual(self.posts, [])
         for error, text in (
-            ("busy", "Another audit"),
+            ("busy", "queue is full"),
             ("budget_exhausted", "live audit limit"),
             ("user_limit", "session has reached"),
             ("stopped", "audits are paused"),
