@@ -12,7 +12,7 @@ import certifi
 
 from infrastructure.integrations.codex import AnalysisUnavailable
 
-MODEL = "recursive/flint-v1.1:free"
+MODEL = "z-ai/glm-5.3:free"
 _DAY = 24 * 60 * 60
 _SYSTEM = (
     "Return one JSON object. No Markdown or comments. If the task requests a list, "
@@ -64,6 +64,61 @@ def _zero(value):
     return type(value) in (float, int) and value == 0
 
 
+def _format(payload):
+    """Constrain the built-in stage schemas at the provider and validate again locally."""
+    if not isinstance(payload, dict):
+        return {"type": "json_object"}
+    from infrastructure.api.contracts import Report
+    from infrastructure.api.planning import Prompts, Tasks
+
+    if set(payload) == {"company", "offers", "url"} and payload["offers"]:
+        schema = Tasks.model_json_schema()
+        fields = schema["$defs"]["Scenario"]["properties"]
+        fields["offer_id"] = {
+            "type": "string",
+            "enum": [o["offer_id"] for o in payload["offers"]],
+        }
+    elif set(payload) == {"company", "offers", "jobs"} and len(payload["jobs"]) == 1:
+        schema = Prompts.model_json_schema()
+        fields = schema["$defs"]["Prompt"]["properties"]
+        for key in ("offer_id", "job_id"):
+            fields[key] = {"type": "string", "enum": [payload["jobs"][0][key]]}
+        schema["properties"]["prompts"].update(minItems=6, maxItems=6)
+    elif set(payload) == {"offer", "answers"} and payload["answers"]:
+        props = {
+            "name": {"type": "string"},
+            "label": {"type": "string"},
+            "answer_id": {
+                "type": "string",
+                "enum": [a["id"] for a in payload["answers"]],
+            },
+            "source_index": {"type": ["integer", "null"]},
+        }
+        item = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": list(props),
+            "properties": props,
+        }
+        schema = {
+            "type": "object",
+            "title": "Mentions",
+            "required": ["items"],
+            "properties": {"items": {"type": "array", "items": item}},
+        }
+    elif {"coverage", "client", "answers", "competitors", "pages"} <= payload.keys():
+        schema = Report.model_json_schema()
+        schema["properties"]["actions"].update(minItems=1, maxItems=3)
+    else:
+        return {"type": "json_object"}
+    for record in [schema, *schema.get("$defs", {}).values()]:
+        record["additionalProperties"] = False
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": schema["title"], "strict": True, "schema": schema},
+    }
+
+
 def _request_body(task, payload, key):
     if not isinstance(task, str) or not task.strip():
         raise AnalysisUnavailable("invalid_analysis_input")
@@ -75,18 +130,21 @@ def _request_body(task, payload, key):
                     {"role": "system", "content": _SYSTEM + task},
                     {"role": "user", "content": _encode(payload).decode()},
                 ],
-                "response_format": {"type": "json_object"},
-                "max_tokens": 16384,
+                "response_format": _format(payload),
+                "max_tokens": 8192
+                if isinstance(payload, dict) and "answers" in payload
+                else 4096,
                 "temperature": 0,
                 "reasoning": {"effort": "low", "exclude": True},
                 "seed": 7,
                 "stream": False,
                 "provider": {
-                    "only": ["recursive"],
+                    "only": ["decart"],
                     "max_price": {"prompt": 0, "completion": 0, "request": 0},
                     "allow_fallbacks": False,
                     "require_parameters": True,
                     "data_collection": "deny",
+                    "zdr": True,
                 },
                 "plugins": [
                     {"id": plugin, "enabled": False}
@@ -171,6 +229,7 @@ class Generator:
         self._halted = halted
 
     def _request(self, body=None):
+        """Return a JSON object or a delay in seconds for a rejected POST."""
         checking = body is None
         timeout = 8 if checking else 240
         cap = 64_000 if checking else 512_000
@@ -198,6 +257,12 @@ class Generator:
                     body=body,
                 )
                 with conn.getresponse() as response:
+                    if not checking and response.status == 429:
+                        # Only an explicit rate-limit rejection permits a replay.
+                        # Never shorten a longer or unrecognized server delay.
+                        wait = response.headers.get("Retry-After", "30").strip()
+                        if re.fullmatch(r"[0-9]{1,2}", wait) and int(wait) <= 30:
+                            return max(15, int(wait))
                     if response.status != 200:
                         raise AnalysisUnavailable("analysis_unavailable")
                     raw = bytearray()
@@ -242,8 +307,14 @@ class Generator:
 
     def __call__(self, task: str, payload: object) -> dict:
         body = _request_body(task, payload, self._key)
-        self.check_allowance(required=1)
-        return _result(self._request(body), self._key)
+        for attempt in range(2):
+            self.check_allowance(required=1)
+            response = self._request(body)
+            if isinstance(response, dict):
+                return _result(response, self._key)
+            if attempt == 0:
+                time.sleep(response)
+        raise AnalysisUnavailable("analysis_rate_limited")
 
 
 def create_generator(

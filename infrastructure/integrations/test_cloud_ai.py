@@ -12,7 +12,7 @@ from infrastructure.integrations.codex import AnalysisUnavailable
 KEY = "sk-or-v1-" + "a" * 64
 CONFIG = {
     "api_key": KEY,
-    "model": "recursive/flint-v1.1:free",
+    "model": "z-ai/glm-5.3:free",
     "free_verified": True,
     "verified_until": 86_410,
 }
@@ -49,10 +49,11 @@ def answer(content='{"items":[]}'):
     }
 
 
-def response(data, status=200):
+def response(data, status=200, **headers):
     raw = data if isinstance(data, bytes) else json.dumps(data).encode()
     stream = io.BytesIO(raw)
     stream.status = status
+    stream.headers = headers
     return stream
 
 
@@ -66,6 +67,7 @@ class CloudAnalysisTest(unittest.TestCase):
         self.clock = self.enterContext(
             patch.object(cloud_ai.time, "time", return_value=10)
         )
+        self.sleep = self.enterContext(patch.object(cloud_ai.time, "sleep"))
         self.generate = cloud_ai.create_generator(**CONFIG)
 
     def test_explicit_config_with_a_hard_one_day_expiry(self):
@@ -73,7 +75,7 @@ class CloudAnalysisTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cloud_ai.create_generator(api_key=KEY, model=CONFIG["model"])
         for field, values in {
-            "model": ("recursive/flint-v1.1", "other:free", None),
+            "model": ("z-ai/glm-5.3", "other:free", None),
             "api_key": (None, "", "a" * 64, KEY[:-1], KEY + "a", KEY + "\r\nheader"),
             "free_verified": (None, 1, "1", False),
             "verified_until": (None, 0, 10, True, 86_411, 20.0, "20"),
@@ -113,11 +115,12 @@ class CloudAnalysisTest(unittest.TestCase):
         self.assertEqual(
             body["provider"],
             {
-                "only": ["recursive"],
+                "only": ["decart"],
                 "max_price": {"prompt": 0, "completion": 0, "request": 0},
                 "require_parameters": True,
                 "allow_fallbacks": False,
                 "data_collection": "deny",
+                "zdr": True,
             },
         )
         self.assertNotIn("models", body)
@@ -128,13 +131,89 @@ class CloudAnalysisTest(unittest.TestCase):
         self.assertFalse(body["stream"])
         self.assertEqual(body["temperature"], 0)
         self.assertEqual(body["seed"], 7)
-        self.assertLessEqual(body["max_tokens"], 16384)
+        self.assertEqual(body["max_tokens"], 4096)
+        self.assertEqual(body["reasoning"], {"effort": "low", "exclude": True})
         system, user = body["messages"]
         self.assertEqual(system["role"], "system")
         self.assertIn(task, system["content"])
         self.assertNotIn(payload["page_text"], system["content"])
         self.assertEqual(user["role"], "user")
         self.assertEqual(json.loads(user["content"]), payload)
+
+    def schema_for(self, payload, title):
+        body = json.loads(cloud_ai._request_body("Extract", payload, KEY))
+        self.assertEqual(body["max_tokens"], 8192 if "answers" in payload else 4096)
+        fmt = body["response_format"]
+        self.assertEqual(fmt["type"], "json_schema")
+        spec = fmt["json_schema"]
+        self.assertEqual(spec["name"], title)
+        self.assertIs(spec["strict"], True)
+        schema = spec["schema"]
+        for obj in [schema, *schema.get("$defs", {}).values()]:
+            self.assertIs(obj["additionalProperties"], False)
+        return schema
+
+    def test_jobs_schema_limits_offer_ids_to_this_audit(self):
+        for ids in (["o2", "o8"], ["other"]):
+            payload = {
+                "company": {},
+                "url": "https://example.org",
+                "offers": [{"offer_id": i} for i in ids],
+            }
+            schema = self.schema_for(payload, "Tasks")
+            self.assertEqual(set(schema["properties"]), {"jobs"})
+            scenario = schema["$defs"]["Scenario"]["properties"]
+            self.assertEqual(scenario["offer_id"], {"type": "string", "enum": ids})
+
+    def test_six_prompts_schema_binds_both_ids(self):
+        job = {"offer_id": "o5", "job_id": "j7"}
+        payload = {"company": {}, "offers": [], "jobs": [job]}
+        schema = self.schema_for(payload, "Prompts")
+        prompts = schema["properties"]["prompts"]
+        self.assertEqual((prompts["minItems"], prompts["maxItems"]), (6, 6))
+        fields = schema["$defs"]["Prompt"]["properties"]
+        for key, value in job.items():
+            self.assertEqual(fields[key], {"type": "string", "enum": [value]})
+        payload["jobs"].append({"offer_id": "o5", "job_id": "j8"})
+        self.assertEqual(cloud_ai._format(payload), {"type": "json_object"})
+
+    def test_mentions_schema_limits_answer_ids_and_requires_source_index_or_null(self):
+        payload = {"offer": {}, "answers": [{"id": "a1"}, {"id": "a9"}]}
+        schema = self.schema_for(payload, "Mentions")
+        self.assertEqual(schema["required"], ["items"])
+        items = schema["properties"]["items"]
+        self.assertEqual(items["type"], "array")
+        mention = items["items"]
+        self.assertIs(mention["additionalProperties"], False)
+        self.assertEqual(
+            set(mention["required"]), {"name", "label", "answer_id", "source_index"}
+        )
+        self.assertEqual(
+            mention["properties"],
+            {
+                "name": {"type": "string"},
+                "label": {"type": "string"},
+                "answer_id": {"type": "string", "enum": ["a1", "a9"]},
+                "source_index": {"type": ["integer", "null"]},
+            },
+        )
+
+    def test_report_schema_requires_one_to_three_actions(self):
+        schema = self.schema_for(
+            {
+                "coverage": {},
+                "client": {},
+                "answers": [],
+                "competitors": [],
+                "pages": {},
+            },
+            "Report",
+        )
+        self.assertEqual(
+            set(schema["properties"]), {"coverage", "metrics", "comparison", "actions"}
+        )
+        actions = schema["properties"]["actions"]
+        self.assertEqual((actions["minItems"], actions["maxItems"]), (1, 3))
 
     def test_scheduling_check_requires_five_and_never_prompts(self):
         self.http.getresponse.side_effect = [
@@ -260,7 +339,6 @@ class CloudAnalysisTest(unittest.TestCase):
             401,
             402,
             403,
-            429,
             500,
             TimeoutError(KEY),
             OSError(KEY),
@@ -278,6 +356,88 @@ class CloudAnalysisTest(unittest.TestCase):
                     self.assert_blocked()
                     self.assertEqual(self.http.request.call_count, 1 if checking else 2)
                     self.assertEqual(self.http.close.call_count, 1 if checking else 2)
+        self.sleep.assert_not_called()
+
+    def test_only_explicit_generation_429_rechecks_and_retries_identical_body(self):
+        for header, delay in (("5", 15), ("15", 15), ("17", 17), ("30", 30)):
+            self.http.reset_mock()
+            self.sleep.reset_mock()
+            self.http.getresponse.side_effect = [
+                response(allowance()),
+                response(KEY, 429, **{"Retry-After": header}),
+                response(allowance(1)),
+                response(answer()),
+            ]
+            payload = {"offer": {}, "answers": [{"id": "a1"}]}
+            self.assertEqual(self.generate("Extract", payload), {"items": []})
+            self.sleep.assert_called_once_with(delay)
+            calls = self.http.request.call_args_list
+            self.assertEqual([r.args[0] for r in calls], ["GET", "POST", "GET", "POST"])
+            self.assertEqual(calls[1], calls[3])
+            self.assertEqual(self.http.close.call_count, 4)
+
+    def test_second_rate_limit_or_interrupted_retry_stops(self):
+        for event in (response({}, 429), TimeoutError(KEY), response({}, 502)):
+            self.http.reset_mock()
+            self.sleep.reset_mock()
+            self.http.getresponse.side_effect = [
+                response(allowance()),
+                response({}, 429),
+                response(allowance()),
+                event,
+            ]
+            self.assert_blocked()
+            self.sleep.assert_called_once_with(30)
+            self.assertEqual(self.http.request.call_count, 4)
+
+    def test_quota_check_and_embedded_error_are_never_retried(self):
+        for events in (
+            [response({}, 429)],
+            [response(allowance()), response({"error": {"code": 429}})],
+            [response(allowance()), response({}, 429, **{"Retry-After": "60"})],
+            [response(allowance()), response({}, 429, **{"Retry-After": "unknown"})],
+        ):
+            self.http.reset_mock()
+            self.http.getresponse.side_effect = events
+            self.assert_blocked()
+            self.sleep.assert_not_called()
+            self.assertEqual(self.http.request.call_count, len(events))
+
+    def test_exhausted_or_unavailable_allowance_prevents_second_post(self):
+        for event in (
+            response(allowance(0)),
+            response({}, 429),
+            response(allowance(usage=1)),
+        ):
+            self.http.reset_mock()
+            self.http.getresponse.side_effect = [
+                response(allowance()),
+                response({}, 429),
+                event,
+            ]
+            self.assert_blocked()
+            self.assertEqual(
+                [c.args[0] for c in self.http.request.call_args_list],
+                ["GET", "POST", "GET"],
+            )
+
+    def test_halt_or_expiry_during_wait_prevents_even_the_second_get(self):
+        halt = threading.Event()
+        self.generate = cloud_ai.create_generator(**CONFIG, halted=halt.is_set)
+        for stop in (True, False):
+            self.http.reset_mock()
+            halt.clear()
+            self.http.getresponse.side_effect = [
+                response(allowance()),
+                response({}, 429),
+            ]
+            self.sleep.side_effect = (
+                (lambda _: halt.set())
+                if stop
+                else (lambda _: setattr(self.clock, "return_value", 86_410))
+            )
+            self.assert_blocked()
+            self.assertEqual(self.http.request.call_count, 2)
 
     def test_slow_streams_fail_closed(self):
         self.http.getresponse.side_effect = [response(allowance())]
@@ -299,7 +459,7 @@ class CloudAnalysisTest(unittest.TestCase):
             {**answer(), "usage": {"cost": False}},
             {**answer(), "usage": {"cost": 0, "is_byok": True}},
             {**answer(), "usage": {}},
-            {**answer(), "model": "recursive/flint-v1.1"},
+            {**answer(), "model": "z-ai/glm-5.3"},
             {**answer(), "choices": [choice, choice]},
             {**answer(), "choices": [{**choice, "finish_reason": "length"}]},
             {**answer(), "choices": [{**choice, "error": {"message": KEY}}]},

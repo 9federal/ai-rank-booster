@@ -57,7 +57,10 @@ natural buyer questions in the supplied language. Each record contains exactly
 prompt_id (p1 through p6), offer_id and job_id copied from the job, type and text.
 Use each type once among discover, compare, constraints, cost, recommend, alternatives.
 Name the exact supplied city in each question if local. Exclude brands, product names,
-URLs and identifying prices, dates or feature combinations. No company-specific clues."""
+URLs and identifying prices, dates or feature combinations. No company-specific clues.
+Every question is a standalone request in a new chat. Never refer to 'this product',
+'this event', 'the hackathon', 'this company', or any previously supplied context.
+Ask for named alternatives available to buyers in the market."""
 
 _REPORT = """Return a single GeoLab v1 report JSON object with exactly four keys.
 coverage: copy the supplied counts. metrics: one row per supplied brand, in order,
@@ -123,7 +126,14 @@ class Team:
         raw = generate(_instruction("offer_identification"), planning_input(audit))
         audit.update(checkpoint(audit, "offers", raw))
         audit["extraction"]["offers"] = audit["extraction"]["offers"][:1]
-        jobs = generate(_instruction("jtbd_analysis"), planning_input(audit))
+        jobs = generate(
+            _instruction("jtbd_analysis")
+            + """
+For this one-product pilot, return only the single strongest supported job for the
+supplied offer. Copy its exact offer_id. Include no extra fields or notes and
+use only populated field names of this offer as source_refs.""",
+            planning_input(audit),
+        )
         audit.update(checkpoint(audit, "jobs", jobs))
         audit["jtbd"]["jobs"] = audit["jtbd"]["jobs"][:1]
         skill = _SKILLS / "prompt_generation" / "SKILL.md"
