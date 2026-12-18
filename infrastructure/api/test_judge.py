@@ -187,6 +187,19 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.services.generate.call_count, 5)
         self.assertEqual(self.submit.call_count, 2)
 
+    def test_step_five_question_types_survive_the_judge_workflow(self):
+        types = ("open_search", "ranking", "comparison", "constraint", "single_choice", "purchase")
+        with patch("infrastructure.api.test_planning.TYPES", types):
+            uid = self.admit()
+            row = self.run_job(uid)
+        self.assertEqual(row["status"], "done", row.get("error_code"))
+        html = self.get(f"{AUDITS}/{uid}/report")
+        self.assertEqual(html.status_code, 200)
+        for kind in types:
+            self.assertIn(f'"type": "{kind}"', html.text)
+        self.assertEqual(self.services.generate.call_count, 5)
+        self.assertEqual(self.submit.call_count, 2)
+
     def test_https_to_private_report_and_authenticated_v1_backup(self):
         uid = self.admit()
         path = f"{AUDITS}/{uid}"

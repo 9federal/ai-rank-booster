@@ -16,7 +16,9 @@ const labels = {
   google_ai_overviews: ['Google AI Overviews', 'Google AI', 2],
   grok: ['Grok', 'Grok', 1]
 };
-const intent = {discover:'Discovery', compare:'Comparison', constraints:'Constraints', cost:'Cost',
+const intent = {open_search:'Open search', ranking:'Ranking', comparison:'Comparison',
+  constraint:'Requirement', single_choice:'Single choice', purchase:'Purchase',
+  discover:'Discovery', compare:'Comparison', constraints:'Constraints', cost:'Cost',
   alternatives:'Alternatives', recommend:'Recommendation', other:'Question', demo_time:'Time', demo_budget:'Budget'};
 const symbol = {overview:'flow', answers:'read', edits:'edit'};
 const nav = {overview:'Overview', answers:'Answers', edits:'Page edits'};

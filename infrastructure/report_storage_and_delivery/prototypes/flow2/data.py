@@ -8,6 +8,12 @@ from infrastructure.api.contracts import _canonical
 from infrastructure.report_storage_and_delivery import build_snapshot
 
 _TYPES = (
+    "open_search",
+    "ranking",
+    "comparison",
+    "constraint",
+    "single_choice",
+    "purchase",
     "discover",
     "compare",
     "constraints",
