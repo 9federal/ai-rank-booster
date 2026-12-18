@@ -618,6 +618,57 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.store.usage(), {"pages": MAX_RUNS})
         self.submit.assert_not_called()
 
+    def test_invalid_questions_retry_once_before_survey(self):
+        drafts = []
+
+        def generate(task, data):
+            result = self.analysis(task, data)
+            if "prompts" in result:
+                self.submit.assert_not_called()
+                drafts.append(task)
+                if len(drafts) == 1:
+                    result["prompts"][0]["text"] = "Kursraum in Wien?"
+            return result
+
+        self.services.generate.side_effect = generate
+        row = self.run_job(self.admit())
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(len(set(drafts)), 2)
+        self.assertEqual(self.submit.call_count, 2)
+        self.assertEqual(self.store.usage()["analysis"], COST["analysis"] + 1)
+
+    def test_second_bad_draft_or_no_spare_budget_stops_before_survey(self):
+        def generate(task, data):
+            result = self.analysis(task, data)
+            if "prompts" in result:
+                result["prompts"][0]["text"] = "Kursraum in Wien?"
+            return result
+
+        self.services.generate.side_effect = generate
+        for limit, calls in [(5, 3), (250, 4)]:
+            self.services.limits["analysis"] = limit
+            self.services.generate.reset_mock()
+            row = self.run_job(self.admit(str(limit)))
+            self.assertEqual(row["error_code"], "awaiting_prompts")
+            self.assertEqual(self.services.generate.call_count, calls)
+            self.submit.assert_not_called()
+
+    def test_retry_cannot_spend_another_queued_audits_budget(self):
+        self.services.limits["analysis"] = 2 * COST["analysis"]
+        first = self.admit("first")
+        self.admit("queued")
+
+        def generate(task, data):
+            result = self.analysis(task, data)
+            if "prompts" in result:
+                result["prompts"][0]["text"] = "Kursraum in Wien?"
+            return result
+
+        self.services.generate.side_effect = generate
+        self.assertEqual(self.run_job(first)["error_code"], "awaiting_prompts")
+        self.assertEqual(self.services.generate.call_count, 3)
+        self.submit.assert_not_called()
+
     def test_all_remaining_budgets_are_checked_before_admission(self):
         for kind, amount in COST.items():
             with (

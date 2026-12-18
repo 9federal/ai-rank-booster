@@ -7,7 +7,7 @@ import time
 from infrastructure import rate_limits
 from infrastructure.ai_queries.cloud import budget, groups, live_config
 
-from . import _digest, _get, _patch
+from . import _digest, _get, _patch, _running
 
 _ACTIVE = """SELECT a.audit_id FROM geolab_audits a JOIN geolab_judges j ON j.audit_id=a.audit_id
     WHERE a.status IN ('queued','running') OR (a.status='paused' AND a.error_code='cloud_poll')"""
@@ -53,13 +53,51 @@ def can_collect(audit):
     )
 
 
+def claim_question_retry(store, uid, fence, limit):
+    """Keep enough model calls for every admitted audit, including its report."""
+    with store._db.transaction(write=True) as run:
+        row = _running(run, uid)
+        current = json.loads(row["metadata"])
+        if (
+            row["stage"] != "5"
+            or current.get("cloud_prompt_retry")
+            or "attempts" in current
+        ):
+            return False
+        needed = rate_limits.usage(run).get("analysis", 0) + 1
+        for item in run(
+            "SELECT config, metadata FROM geolab_audits WHERE audit_id IN ("
+            + _ACTIVE
+            + ")"
+        ):
+            metadata = json.loads(item["metadata"])
+            total = budget(json.loads(item["config"]))["analysis"]
+            total += int(bool(metadata.get("cloud_prompt_retry")))
+            needed += max(0, total - metadata.get("cloud_calls", {}).get("analysis", 0))
+        if needed > limit:
+            return False
+        _patch(
+            run,
+            uid,
+            row,
+            {"cloud_fence": fence, "cloud_prompt_retry": True, "cloud_outputs": []},
+        )
+        return True
+
+
 class Rejected(Exception):
     """No job was admitted."""
 
 
 class Judges:
     def __init__(
-        self, store, services, *, max_runs=MAX_RUNS, per_user=MAX_RUNS, max_active=MAX_ACTIVE
+        self,
+        store,
+        services,
+        *,
+        max_runs=MAX_RUNS,
+        per_user=MAX_RUNS,
+        max_active=MAX_ACTIVE,
     ):
         if (
             not 1 <= max_runs <= MAX_RUNS
@@ -101,15 +139,22 @@ class Judges:
     def _check_capacity(self, run, config, uid=None):
         """Include pending work without charging it twice after actual reservations."""
         active = run(
-            "SELECT audit_id, config FROM geolab_audits WHERE audit_id IN ("
+            "SELECT audit_id, config, metadata FROM geolab_audits WHERE audit_id IN ("
             + _ACTIVE
             + ")"
         ).fetchall()
         if len(active) >= self.max_active:
             raise Rejected("busy")
         used = rate_limits.usage(run)
-        pending = [(row["audit_id"], json.loads(row["config"])) for row in active]
-        for audit_id, selected in [*pending, (uid, config)]:
+        pending = [
+            (
+                row["audit_id"],
+                json.loads(row["config"]),
+                json.loads(row["metadata"]).get("cloud_prompt_retry"),
+            )
+            for row in active
+        ]
+        for audit_id, selected, retry in [*pending, (uid, config, False)]:
             reserved = (
                 {
                     row["kind"]: row["amount"]
@@ -122,6 +167,8 @@ class Judges:
                 else {}
             )
             for kind, amount in budget(selected).items():
+                if kind == "analysis" and retry:
+                    amount += 1
                 used[kind] = used.get(kind, 0) + max(0, amount - reserved.get(kind, 0))
                 if used[kind] > self.services.limits.get(kind, 0):
                     raise Rejected("budget_exhausted")

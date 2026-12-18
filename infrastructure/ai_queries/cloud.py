@@ -135,11 +135,40 @@ class _CloudAudit(Audit):
         self.output_index += 1
         return value
 
+    def retry_questions(self):
+        from infrastructure.database.judge import claim_question_retry
+
+        if self.data.get("cloud_prompt_retry") or self.data.get("attempts"):
+            return False
+        self._active(reading=False)
+        remaining = (
+            self.allowance["analysis"] - self.data["cloud_calls"]["analysis"] + 1
+        )
+        if (
+            self.store.usage().get("analysis", 0) + remaining
+            > self.services.limits["analysis"]
+        ):
+            return False
+        check = getattr(self.services.generate, "check_allowance", None)
+        if callable(check):
+            check(required=remaining)
+        # Retire only a known invalid draft. The retry marker survives restarts.
+        if not claim_question_retry(
+            self.store, self.id, self.fence, self.services.limits["analysis"]
+        ):
+            return False
+        self.data.update(cloud_prompt_retry=True, cloud_outputs=[])
+        self.output_index = 0
+        self.allowance["analysis"] += 1
+        return True
+
     def execute(self):
         config = self.data["config"]
         if config != live_config(config.get("depth")) or self.fixture:
             raise ValueError("invalid_cloud_config")
         self.allowance = budget(config)
+        if self.data.get("cloud_prompt_retry"):
+            self.allowance["analysis"] += 1
         if self.data.get("cloud_pending"):
             raise ProviderPaused("operation_unknown")
         if any(

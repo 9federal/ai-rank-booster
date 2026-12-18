@@ -31,6 +31,8 @@ The [team bridge](../api/team.py) loads the three planning instructions. If the 
 | 3 · Two jobs | 12 | 2 | 48 | 192 | 11 |
 | 4 · Pilot | 18 | 2 | 72 | 288 | 15 |
 
+The model column covers a valid first draft. If generated questions fail validation, the worker can spend one additional model call from the existing 250-call pool only when the free allowance and all active audits' remaining budgets permit it. The entire replacement set must pass the same checks before either survey is submitted. Survey counts and credits remain unchanged.
+
 These are upper bounds for one product with ChatGPT Search and Google AI Overviews. The worker merges shared questions and reserves the actual survey cost before submitting any batch. It can read one client page and up to 24 competitor pages. The local free model allowance can further limit availability.
 
 One worker serves up to five admitted audits, including the current audit and four waiting. Status reads include the queue position for pending audits. New submissions, product choices and collection recovery all check capacity. The sixth receives HTTP 409 before any provider call. Waiting for a product choice releases a slot. The database lifetime limits remain 50 starts including failures, 2,400 Olostep credits, 600 attempts, 250 model generations and 1,250 page reads.

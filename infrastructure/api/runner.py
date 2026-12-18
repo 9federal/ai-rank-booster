@@ -192,6 +192,9 @@ class Audit:
             raise ProviderPaused("invalid_stage_data") from None
         self.save(**{name: valid}, **private)
 
+    def retry_questions(self):
+        return False
+
     def prepare_plan(self, page):
         if "plan" in self.data:
             return
@@ -218,6 +221,13 @@ class Audit:
             ):
                 raise ProviderPaused("awaiting_" + planning.WAITING[step])
             task = skills[step]
+            if step == "prompts" and self.data.get("cloud_prompt_retry"):
+                task += (
+                    "\nThe previous draft failed validation. Generate a fresh set. "
+                    "Use only generic categories, no names or domains. Repeat the exact "
+                    "local city in every question. Check six distinct intents in order "
+                    "per job and number IDs consecutively from p1 across all jobs."
+                )
             depth = self.data["config"].get("depth")
             if step == "jobs" and depth and self.business is not None:
                 task += f"\nThis audit permits at most {max(1, depth - 1)} jobs in total."
@@ -231,6 +241,8 @@ class Audit:
                 if self.services.cloud and step == "jobs":
                     fields["jtbd"]["jobs"] = fields["jtbd"]["jobs"][:max(1, depth - 1)]
             except ValueError as exc:
+                if step == "prompts" and self.retry_questions():
+                    continue
                 # Permit a manual correction at this exact checkpoint. A model
                 # response or a validation trace must never appear in the logs.
                 code = str(exc)
