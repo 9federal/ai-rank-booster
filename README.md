@@ -31,9 +31,13 @@ Open **Page edits → 2 answers** in the evening report. Both **ChatGPT · a2** 
 
 When live audits are enabled, [open GeoLab](https://geolab-judge.onrender.com/), paste a public HTTPS URL without query parameters and select **Analyze Website**. Choose one offer if prompted. View the report in the same browser session.
 
-1. **Ask like a buyer.** GeoLab uses Ivan Zamesin’s [Advanced Jobs to Be Done](business_logic/jtbd_analysis/SKILL.md) to infer what the buyer needs. It [writes six questions](business_logic/prompt_generation/SKILL.md) in the local language and sends each to **ChatGPT Search** and **Google AI Overviews** via Olostep. That makes **12 attempts**.
+1. **Ask like a buyer.** In Quick mode, GeoLab uses Ivan Zamesin’s [Advanced Jobs to Be Done](business_logic/jtbd_analysis/SKILL.md) to infer what the buyer needs. It [writes six questions](business_logic/prompt_generation/SKILL.md) in the local language and sends each to **ChatGPT Search** and **Google AI Overviews** via Olostep. That makes **12 attempts**.
 2. **Find the competition.** Each service receives only the question, with no brand names or shortlist. GeoLab [finds competing brands](business_logic/competitor_extraction/) in the answers and [checks prices and terms](business_logic/features_and_pricing/) on the pages they cite.
 3. **Decide what to edit.** Compare mentions, citations, recommendations and first picks. Open **Answers** to inspect the wording. **Page edits** shows up to three [suggestions backed by quotes](business_logic/report_content/), or none if the evidence is insufficient.
+
+Quick is the default. Repeat asks the same six questions twice per service. Two jobs and Pilot can cover up to two and three buyer goals respectively, with up to 48 and 72 attempts. Research 5 saves a request for manual review without starting a survey. One audit runs at a time and four more can wait.
+
+If the comparison is marked partial, select **Partial report** and check **Answers** before drawing conclusions. A provider can name an alternative that the report cannot verify. Check suggested edits against the product page before publishing.
 
 [Live audits](infrastructure/deployment/cloud.md) use provider credits and send page text and answers to OpenRouter. The generated questions test specific scenarios. They don’t measure search demand.
 
@@ -71,3 +75,12 @@ Expect `OK (GeoLab v1)`. The [demo tests](infrastructure/deployment/test_demo.py
 </details>
 
 [Architecture and data contracts](docs/architecture.md) · [Stage ownership](docs/architecture.md#stage-ownership) · [Worked example](docs/architecture.md#worked-example)
+
+## Project language
+
+Use English for new code, comments, tests, documentation, model instructions,
+interface text, demos, reports, commit messages and pull requests. Review the
+staged changes and commit message for English before committing.
+
+Keep source quotations and raw answers in their original language. Use the
+selected audit language for buyer questions and preserve multilingual tests.

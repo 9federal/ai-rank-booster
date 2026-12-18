@@ -95,7 +95,7 @@ function intro() {
   const q = canFilter && model.questions.find(q=>q.id===state.question);
   return `<div class="intro">
     <div class="identity"><div class="meta">${info}<i></i>
-      <button data-about>${data.status==='partial'?'Partial report':'Report details'} ${icon('info')}</button></div>
+      <button data-about>${data.status==='partial'||data.candidate_count>data.report.metrics.length-1?'Partial report':'Report details'} ${icon('info')}</button></div>
       <h1>${esc(data.brand)}</h1></div>
     ${canFilter ? filters() : ''}
   </div>${state.replay ? `<div class="replay">${icon('replay')}<span><b>Simulated volume</b> · ${num(state.replay)} attempts replayed from ${num(model.saved.length)} saved attempts. ${state.view==='edits'?'Edits use the original audit.':'No new responses.'}</span></div>` : ''}
@@ -247,6 +247,7 @@ function details() {
   return `<div class="details">
     <h3>${esc(data.product)}</h3>
     <p>${amount(model.questions.length,'saved question')} · ${amount(coverage.planned,'planned attempt')} · ${amount(coverage.ok,'usable answer')}. ${amount(coverage.error,'error')} and ${amount(coverage.no_overview,'missing AI Overview')}.</p>
+    <p>These synthetic buyer questions test visibility. They do not measure search demand.</p>
     ${data.batch_count ? '<p>Counts combine compatible local reports. Each original report retains its own page edits.</p>' : ''}
     <p>${num(brands.length-1)}${data.candidate_count ? ' of '+num(data.candidate_count) : ''} competitors are in the report. ${missing?num(missing)+' have no verified website. Their citation counts are unknown.':''}</p>
     ${data.evidence?`<h3>How to read the chart</h3>
@@ -265,6 +266,7 @@ const questionSize = 20;
 function questionList() {
   const types = [...new Set(model.questions.map(q=>q.type))];
   return `<div class="chooser">
+    <p class="fine">Synthetic buyer questions for this visibility test. They do not measure search demand.</p>
     <label class="search">${icon('search')}<input type="search" aria-label="Find a question" id="qsearch" placeholder="Find a question"></label>
     <div class="type-list"><button data-question="" ${pressed(!state.question&&!state.type)}>All questions</button>${types.map(t=>
       `<button data-type="${t}" ${pressed(t===state.type)}>${intent[t]}</button>`).join('')}</div>
@@ -290,13 +292,17 @@ function teaser() {
 }
 
 function edits() {
+  const empty = hosted
+    ? `<div class="empty"><p>The answers and source pages didn’t support a specific edit.</p>
+        <button class="control" data-nav="answers">Review answers ${icon('arrow')}</button></div>`
+    : '<p class="empty">Only edits with complete supporting evidence appear here.</p>';
   return `<section class="sheet edits">
     <div class="sheet-top"><h2>Page edits</h2><span class="fine">Full saved audit · ${amount(data.report.coverage.ok,'usable answer')}</span></div>
     ${actionRows.map((a,i)=>`<article class="edit"><div class="number">${String(i+1).padStart(2,'0')}</div>
       <div><h3>${esc(a.action)}</h3><p>${esc(a.observation)}</p>
       ${a.target_url?external(a.target_url, domain(a.target_url),'target'):''}</div>
       <button class="control" data-action="${i}">${amount(a.answer_ids.length)} ${icon('arrow')}</button>
-      </article>`).join('') || '<p class="empty">Review edits in each original audit. Only edits with complete supporting evidence appear here.</p>'}
+      </article>`).join('') || empty}
   </section>`;
 }
 

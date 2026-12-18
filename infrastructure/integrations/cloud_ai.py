@@ -68,16 +68,23 @@ def _format(payload):
     """Constrain the built-in stage schemas at the provider and validate again locally."""
     if not isinstance(payload, dict):
         return {"type": "json_object"}
-    from infrastructure.api.planning import Prompts, Tasks
+    from infrastructure.api.planning import Extraction, Prompts, Tasks
 
-    if set(payload) == {"company", "offers", "url"} and payload["offers"]:
+    if set(payload) == {"url", "page_text"}:
+        schema = Extraction.model_json_schema()
+        schema["properties"]["url"] = {"type": "string", "enum": [payload["url"]]}
+        schema["$defs"]["Product"]["properties"]["quotes"]["minItems"] = 1
+    elif set(payload) == {"company", "offers", "url"} and payload["offers"]:
         schema = Tasks.model_json_schema()
         fields = schema["$defs"]["Scenario"]["properties"]
         fields["offer_id"] = {
             "type": "string",
             "enum": [o["offer_id"] for o in payload["offers"]],
         }
-    elif set(payload) == {"company", "offers", "jobs"} and len(payload["jobs"]) == 1:
+    elif set(payload) == {"company", "offers", "jobs"} and (
+        len(payload["jobs"]) == 1
+        or (len(payload["offers"]) == 1 and 2 <= len(payload["jobs"]) <= 3)
+    ):
         schema = Prompts.model_json_schema()
         prompt = schema["$defs"]["Prompt"]
         fields = prompt["properties"]
@@ -86,8 +93,12 @@ def _format(payload):
             fields["language"]["enum"] = [language]
         prompt["required"] = list(fields)
         for key in ("offer_id", "job_id"):
-            fields[key] = {"type": "string", "enum": [payload["jobs"][0][key]]}
-        schema["properties"]["prompts"].update(minItems=6, maxItems=6)
+            fields[key] = {
+                "type": "string",
+                "enum": list(dict.fromkeys(job[key] for job in payload["jobs"])),
+            }
+        count = 6 * len(payload["jobs"])
+        schema["properties"]["prompts"].update(minItems=count, maxItems=count)
     elif set(payload) == {"offer", "answers"} and payload["answers"]:
         props = {
             "name": {"type": "string"},
@@ -127,6 +138,13 @@ def _format(payload):
 def _request_body(task, payload, key):
     if not isinstance(task, str) or not task.strip():
         raise AnalysisUnavailable("invalid_analysis_input")
+    if isinstance(payload, dict) and set(payload) == {"url", "page_text"}:
+        task += (
+            "\nOn a storefront, inspect each product card separately. Use the exact "
+            "product name and copy short, verbatim lines into quotes. Keep separate "
+            "lines in separate array entries. Preserve punctuation and footnote numbers. "
+            "Skip navigation links and omit any claims that the quotes cannot support."
+        )
     try:
         body = _encode(
             {

@@ -320,6 +320,62 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(len(set(self.retrieved)), 12)
         self.assertEqual(len(self.retrieved), 12)
 
+    def test_empty_early_probe_keeps_both_receipts_for_the_next_poll(self):
+        self.pending = True
+
+        def unpublished(key, path, *args, **kwargs):
+            result = self.request(key, path, *args, **kwargs)
+            if path.endswith("receipt1"):
+                result["completed_urls"] = 0
+            elif "/items?" in path:
+                # The optional item endpoint may lag behind the batch status.
+                return {"id": result["id"], "status": "in_progress"}
+            return result
+
+        with patch.object(olostep, "_request", unpublished):
+            for _ in range(3):
+                row = self.tick()
+                self.assertEqual(row["error_code"], "cloud_poll")
+                self.assertEqual(row["answers"], [])
+                self.now = row["cloud_poll_at"]
+        self.assertEqual(
+            [p for p in self.reads if "/items?" in p],
+            ["/v1/batches/receipt2/items?status=completed"],
+        )
+        self.restart()
+        self.pending = False
+        row = self.tick()
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(len(row["answers"]), 12)
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(len(self.retrieved), 12)
+
+    def test_bad_optional_listing_falls_back_to_status_checks_for_one_group(self):
+        self.pending = True
+
+        def malformed(key, path, *args, **kwargs):
+            result = self.request(key, path, *args, **kwargs)
+            if "/receipt1/items?" in path and self.pending:
+                result["items"][0].pop("retrieve_id")
+            return result
+
+        with patch.object(olostep, "_request", malformed):
+            for expected in [0, 0, 6, 6, 6, 6]:
+                row = self.tick()
+                self.assertEqual(row["error_code"], "cloud_poll")
+                self.assertEqual(len(row["answers"]), expected)
+                self.now = row["cloud_poll_at"]
+                if row["cloud_polls"] == 3:
+                    self.restart()
+            self.assertEqual(sum("/receipt1/items?" in p for p in self.reads), 1)
+            self.assertTrue(row["batches"]["chatgpt_search:1"]["status_only"])
+            self.pending = False
+            row = self.tick()
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(len(self.retrieved), 12)
+        self.assertEqual(len(set(self.retrieved)), 12)
+        self.assertEqual(len(self.posts), 2)
+
     def test_stalled_item_closes_as_explicit_local_timeout_and_keeps_receipt(self):
         self.pending = True
 

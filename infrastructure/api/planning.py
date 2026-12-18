@@ -188,6 +188,41 @@ def _offers(data, page=None):
         validate_market(company, offer)
 
 
+# The page scraper collapses spaces inside each line and keeps a single
+# newline between blocks. Map one character to one character so the offsets
+# always point back into the original evidence.
+_QUOTE_LAYOUT = str.maketrans(
+    {"\n": " ", "’": "'", "‘": "'", "“": '"', "”": '"', "‑": "-"}
+)
+
+
+def _verified_catalog(data, page):
+    """Keep independently verified offers when one model excerpt is unreliable."""
+    source = page["text"]
+    flat = source.translate(_QUOTE_LAYOUT)
+    verified = []
+    for product in data["offers"]:
+        quotes = []
+        for quote in product["quotes"]:
+            if quote in source:
+                quotes.append(quote)
+                continue
+            key = " ".join(quote.split()).translate(_QUOTE_LAYOUT)
+            start = flat.find(key)
+            if not key or start < 0 or flat.find(key, start + 1) >= 0:
+                break
+            quotes.append(source[start : start + len(key)])
+        else:
+            # Never keep partial evidence or move facts across products.
+            item = {**product, "quotes": quotes}
+            try:
+                _offers({**data, "offers": [item]}, page)
+            except ValueError:
+                continue
+            verified.append(item)
+    return {**data, "offers": verified}
+
+
 def _jobs(data, jobs):
     require(bool(jobs), "no_jobs")
     require(len(jobs) <= 48, "too_many_jobs")
@@ -363,7 +398,20 @@ def checkpoint(audit, step, result):
         require(
             data["url"] == audit["url"] == audit["page"]["url"], "offer_url_mismatch"
         )
-        _offers(data, audit["page"])
+        try:
+            _offers(data, audit["page"])
+        except ValueError as exc:
+            if "cloud_fence" not in audit or str(exc) not in {
+                "quote_mismatch",
+                "missing_quotes",
+                "missing_geography",
+                "ambiguous_geography",
+            }:
+                raise
+            data = _verified_catalog(data, audit["page"])
+            if not data["offers"]:
+                raise
+            _offers(data, audit["page"])
         return {"extraction": data}
     data = audit["extraction"]
     if step == "jobs":

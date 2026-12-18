@@ -101,10 +101,9 @@ def supervise(judges, closing_event):
                 uid = judges.active()
                 if uid and worker.run_once(uid):
                     row = judges.store.get(uid)
-                    if (
-                        row["status"] in {"paused", "failed"}
-                        and row.get("error_code") != "cloud_poll"
-                    ):
+                    if row["status"] in {"paused", "failed"} and row.get(
+                        "error_code"
+                    ) not in {"cloud_poll", "awaiting_offer"}:
                         code = row.get("error_code")
                         # Do not log URLs, provider text, IDs, keys or exceptions.
                         reason = (
@@ -116,6 +115,14 @@ def supervise(judges, closing_event):
                                 "operation_unknown",
                                 "submission_unknown",
                                 "collection_timeout",
+                                "batch_mismatch",
+                                "invalid_response",
+                                "unauthorized",
+                                "billing_unverified",
+                                "quota_exceeded",
+                                "awaiting_plan",
+                                "awaiting_jobs",
+                                "awaiting_prompts",
                                 "invalid_stage_data",
                                 "no_usable_answers",
                                 "stage_failed",
@@ -141,6 +148,10 @@ def main():
     services = configure(os.environ)
     with closing(Store(dsn)) as store:
         judges = Judges(store, services)
+        for reason, count in judges.collection_failures().items():
+            logging.getLogger(__name__).warning(
+                "Unfinished surveys at startup: %d (%s)", count, reason
+            )
         app = create_judge_app(judges, origin, secret)
         server = create_server(
             app,

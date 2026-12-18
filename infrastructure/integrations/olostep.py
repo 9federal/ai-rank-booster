@@ -11,6 +11,7 @@ import re
 import ssl
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import certifi
@@ -33,6 +34,9 @@ _ENGINES = {
 }
 _REMOTE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _MAX_BYTES = 2 * 1024 * 1024
+# A GEO retrieval can include an entire search trace in addition to the
+# answer. Allow the provider's 6 MB inline result plus the JSON envelope.
+_MAX_RETRIEVE_BYTES = 8 * 1024 * 1024
 _BATCHES = "/v1/batches"
 _BALANCE = "/user/credits/info"
 Items = list[tuple[dict, str]]
@@ -82,6 +86,7 @@ def _request(
         # A GEO payload includes the original provider trace. Fetching it can
         # take longer than a status lookup, particularly on the first read.
         retrieving = path.startswith("/v1/retrieve?")
+        limit = _MAX_RETRIEVE_BYTES if retrieving else _MAX_BYTES
         connection = http.client.HTTPSConnection(
             "api.olostep.com",
             timeout=30 if retrieving else 10,
@@ -103,7 +108,7 @@ def _request(
             raw = bytearray()
             while chunk := response.read1(65536):
                 raw.extend(chunk)
-                if len(raw) > _MAX_BYTES:
+                if len(raw) > limit:
                     raise ProviderPaused("invalid_response")
                 if time.monotonic() > deadline:
                     raise ProviderPaused("timeout")
@@ -260,9 +265,14 @@ def _load_items(
             # Live GEO lists identify the batch by id. Older lists use
             # batch_id. Never let a matching field override a conflicting ID.
             identifiers = [page[k] for k in ("batch_id", "id") if k in page]
+            if any(value != batch_id for value in identifiers):
+                raise ProviderPaused("batch_mismatch")
+            # Only terminal listings are guaranteed. An optional early probe
+            # can precede publication of the list. Never consume provisional rows.
+            if completed_only and (page.get("status") == "in_progress" or not rows):
+                return {}
             if (
                 not identifiers
-                or any(value != batch_id for value in identifiers)
                 or page.get("status") != status
                 or not isinstance(rows, list)
                 or len(rows) > len(expected)
@@ -352,6 +362,33 @@ def _failure(attempt, status):
     return normalize_answer(attempt, {"status": "error", "error_code": code})
 
 
+def _retrieve_answer(api_key, rid, attempt, question, before_request):
+    """Isolate bad content after validating the receipt and item mapping."""
+    try:
+        item = _request(
+            api_key,
+            f"/v1/retrieve?retrieve_id={rid}&formats=json",
+            before_request=before_request,
+        )
+        if item.get("size_exceeded") or item.get("success", True) is not True:
+            raise ProviderPaused("invalid_response")
+        data = _json_object(item.get("json_content"))
+    except ProviderPaused as exc:
+        # Network, authorization and worker stop conditions still suspend
+        # collection. Never follow a hosted URL from the response.
+        if exc.code != "invalid_response":
+            raise
+        return normalize_answer(
+            attempt, {"status": "error", "error_code": "invalid_response"}
+        )
+    try:
+        return normalize_answer(attempt, _parse(attempt, question, data))
+    except ValueError:
+        return normalize_answer(
+            attempt, {"status": "error", "error_code": "invalid_answer"}
+        )
+
+
 def _saved_results(saved_answers, expected, retrieved, status):
     """Reconcile the worker's immutable answers with this receipt before any writes."""
     saved = {}
@@ -377,6 +414,21 @@ def _saved_results(saved_answers, expected, retrieved, status):
     return saved
 
 
+@contextmanager
+def _optional_probe(pending):
+    """Reject inconsistent early items and defer to a terminal listing.
+
+    Only the item GETs after an authenticated, verified in-progress receipt
+    are optional. Never downgrade a receipt conflict or a storage failure.
+    """
+    try:
+        yield
+    except ProviderPaused as exc:
+        if pending and exc.code in {"batch_mismatch", "invalid_response"}:
+            raise ProviderPaused("partial_unavailable") from None
+        raise
+
+
 def collect(
     api_key: str,
     provider: str,
@@ -399,29 +451,32 @@ def collect(
     info = _request(
         api_key, f"{_BATCHES}/{_remote_id(batch_id)}", before_request=before_request
     )
+    parsers = [info[k] for k in ("parser", "batch_parser") if k in info]
     if (
         info.get("id") != batch_id
-        or info.get("parser") != _ENGINES[provider][0]
+        or not parsers
+        or any(parser != _ENGINES[provider][0] for parser in parsers)
         or type(info.get("total_urls")) is not int
         or info.get("total_urls") != len(expected)
     ):
         raise ProviderPaused("batch_mismatch")
     status = info.get("status")
     pending = status == "in_progress"
-    if pending and allow_partial is not True:
+    if pending and (allow_partial is not True or info.get("completed_urls") == 0):
         return None
     if status not in ("completed", "failed", "in_progress"):
         raise ProviderPaused("invalid_response")
     retrieved = {}
     if status == "completed" or pending:
-        retrieved = _load_items(
-            api_key,
-            provider,
-            batch_id,
-            expected,
-            before_request,
-            completed_only=pending,
-        )
+        with _optional_probe(pending):
+            retrieved = _load_items(
+                api_key,
+                provider,
+                batch_id,
+                expected,
+                before_request,
+                completed_only=pending,
+            )
     saved = _saved_results(saved_answers, expected, retrieved, status)
     answers = []
     for key, (attempt, question) in expected.items():
@@ -434,21 +489,9 @@ def collect(
                 continue
             answer = _failure(attempt, status)
         else:
-            item = _request(
-                api_key,
-                f"/v1/retrieve?retrieve_id={rid}&formats=json",
-                before_request=before_request,
-            )
-            if item.get("size_exceeded"):
-                raise ProviderPaused("invalid_response")
-            data = _json_object(item.get("json_content"))
-            try:
-                answer = normalize_answer(attempt, _parse(attempt, question, data))
-            except ValueError:
-                if pending:
-                    continue
-                answer = normalize_answer(
-                    attempt, {"status": "error", "error_code": "invalid_answer"}
+            with _optional_probe(pending):
+                answer = _retrieve_answer(
+                    api_key, rid, attempt, question, before_request
                 )
             if pending and answer["status"] == "error":
                 continue

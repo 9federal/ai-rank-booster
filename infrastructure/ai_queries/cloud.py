@@ -1,4 +1,4 @@
-"""Single-pilot judge worker. Only receipt reads can be repeated automatically."""
+"""Bounded judge audits. Only receipt reads can be repeated automatically."""
 
 import hashlib
 import json
@@ -13,12 +13,47 @@ from infrastructure.api.runner import Audit, Services, batch_items, batch_key
 from infrastructure.database import QuotaExceeded, Stopped, Store
 from infrastructure.integrations import olostep
 
-CONFIG = {
-    "providers": ["chatgpt_search", "google_ai_overviews"],
-    "repeats": 1,
-    "depth": 1,
-}
-COST = {"olostep": 48, "survey": 12, "analysis": 5, "pages": 25}
+LIVE_NAMES = ("Quick", "Repeat", "Two jobs", "Pilot")
+ANALYSIS_BATCH = 12
+
+
+def live_config(depth):
+    if type(depth) is not int or not 1 <= depth <= len(LIVE_NAMES):
+        raise ValueError("invalid_depth")
+    return {
+        "providers": ["chatgpt_search", "google_ai_overviews"],
+        "repeats": 1 if depth == 1 else 2,
+        "depth": depth,
+    }
+
+
+def question_limit(config):
+    return 6 * max(1, config["depth"] - 1)
+
+
+def groups(config):
+    for repeat in range(1, config["repeats"] + 1):
+        for provider in config["providers"]:
+            yield f"{provider}:{repeat}", provider, repeat
+
+
+def budget(config, questions=None):
+    """The maximum at admission, or the exact deduplicated schedule before dispatch."""
+    count = question_limit(config) if questions is None else questions
+    attempts = count * len(config["providers"]) * config["repeats"]
+    chunks = (attempts + ANALYSIS_BATCH - 1) // ANALYSIS_BATCH
+    return {
+        "olostep": 8 * count * config["repeats"],
+        "survey": attempts,
+        "analysis": 3 + 2 * chunks,
+        "pages": 25,
+    }
+
+
+# The deployment's lifetime ceilings remain denominated in Quick audits.
+CONFIG = live_config(1)
+COST = budget(CONFIG)
+QUESTIONS = question_limit(CONFIG)
 POLL_SECONDS = 5
 MAX_POLLS = 120
 _TRANSIENT_READ = {"network_error", "timeout", "rate_limited", "provider_error"}
@@ -31,6 +66,7 @@ class _CloudAudit(Audit):
         super().__init__(store, services, record)
         self.fence = record["cloud_fence"]
         self.output_index = 0
+        self.allowance = COST
 
     def save(self, **fields):
         # Clear an outbound call marker in the same commit as its usable output.
@@ -48,7 +84,7 @@ class _CloudAudit(Audit):
         # could be validated. Never regenerate it on another worker.
         calls = self.data.get("cloud_calls", {})
         total = calls.get(kind, 0) + count
-        if total > COST[kind]:
+        if total > self.allowance[kind]:
             raise QuotaExceeded(kind)
         checkpoint["cloud_calls"] = {**calls, kind: total}
         if (
@@ -64,6 +100,19 @@ class _CloudAudit(Audit):
             raise ProviderPaused("live_stopped")
 
     def generate(self, task, payload):
+        # Bound both model context and output size. Merge per-answer results
+        # before the team's validators calculate the whole audit's metrics.
+        if (
+            isinstance(payload, dict)
+            and len(payload.get("answers", [])) > ANALYSIS_BATCH
+            and (set(payload) == {"offer", "answers"} or "coverage" in payload)
+        ):
+            from infrastructure.api.team import generate_in_batches
+
+            return generate_in_batches(task, payload, self._generate, ANALYSIS_BATCH)
+        return self._generate(task, payload)
+
+    def _generate(self, task, payload):
         # A combined planning callback can make three calls. Rebuild its local
         # inputs after a restart without repeating a completed analysis request.
         encoded = json.dumps([task, payload], allow_nan=False, sort_keys=True).encode()
@@ -79,7 +128,7 @@ class _CloudAudit(Audit):
                 check = getattr(self.services.generate, "check_allowance", None)
                 if callable(check):
                     self._check_running()
-                    check(required=COST["analysis"])
+                    check(required=self.allowance["analysis"])
             value = super().generate(task, payload)
             output = {"digest": digest, "value": deepcopy(value)}
             self.save(cloud_pending=None, cloud_outputs=[*outputs, output])
@@ -87,8 +136,10 @@ class _CloudAudit(Audit):
         return value
 
     def execute(self):
-        if self.data["config"] != CONFIG or self.fixture:
+        config = self.data["config"]
+        if config != live_config(config.get("depth")) or self.fixture:
             raise ValueError("invalid_cloud_config")
+        self.allowance = budget(config)
         if self.data.get("cloud_pending"):
             raise ProviderPaused("operation_unknown")
         if any(
@@ -118,17 +169,22 @@ class _CloudAudit(Audit):
     def _schedule(self):
         plan = validate_plan(self.data["plan"], self.data["url"], self.data["page"])
         questions = plan["questions"]
+        config = self.data["config"]
         if (
             len(plan.get("offers", [plan["offer"]])) != 1
-            or len(plan["jobs"]) != 1
-            or len(questions) != 6
+            or not 1 <= len(plan["jobs"]) <= max(1, config["depth"] - 1)
+            or not 6 <= len(questions) <= 6 * len(plan["jobs"])
         ):
             raise ValueError("invalid_cloud_plan")
         attempts = freeze_attempts(
             questions, build_attempts(questions, **self.data["config"])
         )
-        costs = {p + ":1": olostep.credits(p, 6) for p in CONFIG["providers"]}
-        if len(attempts) != COST["survey"] or sum(costs.values()) != COST["olostep"]:
+        costs = {g: olostep.credits(p, len(questions)) for g, p, _ in groups(config)}
+        actual = budget(config, len(questions))
+        if (
+            len(attempts) != actual["survey"]
+            or sum(costs.values()) != actual["olostep"]
+        ):
             raise ProviderPaused("estimate_changed")
         if "attempts" not in self.data:
             self._active(reading=False)
@@ -143,7 +199,7 @@ class _CloudAudit(Audit):
             }
             self.store.reserve_many(
                 self.id,
-                {"survey": COST["survey"], "olostep": COST["olostep"]},
+                {"survey": actual["survey"], "olostep": actual["olostep"]},
                 self.services.limits,
                 checkpoint=checkpoint,
             )
@@ -160,7 +216,7 @@ class _CloudAudit(Audit):
                 or any(a.get("origin") != "olostep" for a in saved)
                 or (batch["state"] == "reserved" and (saved or "id" in batch))
                 or (batch["state"] != "reserved" and not batch.get("id"))
-                or (batch["state"] == "received" and len(saved) != 6)
+                or (batch["state"] == "received" and len(saved) != len(questions))
             ):
                 raise ValueError("invalid_cloud_receipt")
 
@@ -174,7 +230,11 @@ class _CloudAudit(Audit):
         # Reserved is safe to start. Dispatching without a durable receipt
         # must never become reserved again, even if the worker dies here.
         batches[group]["state"] = "dispatching"
-        self.save(stage="6", batches=batches)
+        checkpoint = {}
+        if self.data["config"]["repeats"] > 1:
+            # Pace the additional work at the team's 20 items per minute.
+            checkpoint["cloud_dispatch_at"] = int(time.time()) + len(items) * 3
+        self.save(stage="6", batches=batches, **checkpoint)
         try:
             receipt = olostep.submit(
                 self.services.olostep_key,
@@ -224,14 +284,16 @@ class _CloudAudit(Audit):
             raise ProviderPaused("collection_timeout")
         self.save(stage="7", cloud_polls=polls + 1)
         read_failed = False
-        for provider in CONFIG["providers"]:
-            group = provider + ":1"
-            if self.data["batches"][group]["state"] == "received":
+        for group, provider, repeat in groups(self.data["config"]):
+            batch = self.data["batches"][group]
+            if batch["state"] != "submitted":
                 continue
-            job = {"operation": "collect", "provider": provider, "repeat": 1}
+            job = {"operation": "collect", "provider": provider, "repeat": repeat}
             # Probe the completed list on every third poll while a receipt is
             # pending. Regular status reads remain sufficient for fast batches.
-            if (polls + 1) % 3 == 0 or polls + 1 == MAX_POLLS:
+            if not batch.get("status_only") and (
+                (polls + 1) % 3 == 0 or polls + 1 == MAX_POLLS
+            ):
                 job["partial"] = True
             self.save(batch_job=job)
             try:
@@ -240,13 +302,24 @@ class _CloudAudit(Audit):
                 self._batch(job)
             except ProviderPaused as exc:
                 reason = self.data.get("batch_error") or exc.code
+                if reason == "partial_unavailable" and job.get("partial"):
+                    # The verified receipt is pending. Skip further optional
+                    # probes for this group, including after a worker restart.
+                    self.data = self.store.get(self.id)
+                    self.data["batches"][group]["status_only"] = True
+                    self.save(batches=self.data["batches"], batch_error=None)
+                    continue
                 if reason not in _TRANSIENT_READ:
                     raise ProviderPaused(reason) from None
                 read_failed = True
                 self.data = self.store.get(self.id)
-        if any(b["state"] != "received" for b in self.data["batches"].values()):
+        states = {b["state"] for b in self.data["batches"].values()}
+        if "reserved" in states and "submitted" not in states:
+            self.save(cloud_poll_at=self.data["cloud_dispatch_at"], cloud_polls=0)
+            raise ProviderPaused("cloud_poll")
+        if "submitted" in states:
             if polls + 1 >= MAX_POLLS:
-                if read_failed:
+                if read_failed or "reserved" in states:
                     raise ProviderPaused("collection_timeout")
                 self._finish_collection()
                 return
@@ -255,11 +328,12 @@ class _CloudAudit(Audit):
 
     def survey(self):
         self._schedule()
-        for provider in CONFIG["providers"]:
-            group = provider + ":1"
+        for group, provider, _ in groups(self.data["config"]):
             if self.data["batches"][group]["state"] == "reserved":
+                if self.data.get("cloud_dispatch_at", 0) > time.time():
+                    break
                 self._submit(provider, group)
-        if any(b["state"] == "submitted" for b in self.data["batches"].values()):
+        if any(b["state"] != "received" for b in self.data["batches"].values()):
             self._poll()
         super().survey()
 
