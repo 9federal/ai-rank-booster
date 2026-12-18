@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
+  {% if embedded_css is defined %}
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{{ css_hash }}'; base-uri 'none'; form-action 'none'">
+  <style>{{ embedded_css }}</style>
+  {% else %}
+  <link rel="stylesheet" href="{{ url_for('delivery.static', filename='report.css') }}">
+  {% endif %}
+  <title>{{ snapshot.brand }} · Видимость в ответах ИИ · GeoLab</title>
+</head>
+<body>
+{% set report = snapshot.report %}
+{% set coverage = report.coverage %}
+{% set client = report.metrics[0] %}
+{% set names = {'chatgpt_search': 'ChatGPT Search', 'grok': 'Grok', 'google_ai_overviews': 'Google AI Overviews'} %}
+{% macro percent(count) -%}
+  {%- if coverage.ok -%}
+    {{ ('%.1f' | format(count * 100 / coverage.ok)).removesuffix('.0').replace('.', ',') }}%
+  {%- else -%}
+    —
+  {%- endif -%}
+{%- endmacro %}
+{% macro external(url, title) -%}
+  {%- if url -%}
+    <a class="external" href="{{ url }}" rel="noreferrer noopener nofollow" target="_blank">{{ title or url }}</a>
+  {%- else -%}
+    {{ title }}
+  {%- endif -%}
+{%- endmacro %}
+<div class="sheet">
+  <header class="masthead">
+    <strong class="logo">{% include "geolab-mark.html" %}GeoLab</strong>
+    {% if snapshot.synthetic %}<span class="badge">Учебный пример · Данные вымышлены</span>{% endif %}
+    {% if snapshot.imported %}<span class="badge">Импортированный замер</span>{% endif %}
+    <span class="caption">Видимость в ответах ИИ</span>
+  </header>
+  <main>
+    <div class="summary">
+      <div>
+        <h1>{{ snapshot.brand }}</h1>
+        <p class="product">{{ snapshot.product }} · {{ snapshot.market }}</p>
+        {% if snapshot.url %}{{ external(snapshot.url, snapshot.url) }}{% endif %}
+      </div>
+      <div class="score">
+        <p class="caption">Доля рекомендаций</p>
+        <strong>{{ percent(client.recommended) }}</strong>
+        <p>{% if coverage.ok %}Рекомендации в {{ client.recommended }} из {{ coverage.ok }} ответов{% else %}Нет ответов для расчёта{% endif %}</p>
+      </div>
+    </div>
+
+    <aside class="sample" aria-label="Объём выборки">
+      <div>
+        {% if snapshot.status == 'partial' %}<span class="warning">Неполный замер</span>{% endif %}
+        <strong>В расчёте {{ coverage.ok }} из {{ coverage.planned }} попыток</strong>
+      </div>
+      <p>Ошибки <b>{{ coverage.error }}</b><span aria-hidden="true"> · </span>Без ИИ-обзора <b>{{ coverage.no_overview }}</b></p>
+    </aside>
+
+    <section aria-labelledby="signals">
+      <h2 id="signals">Кого рекомендуют сервисы</h2>
+      <p class="note">Каждый ответ даёт бренду не более одного зачёта по каждому признаку.</p>
+      <div class="metrics">
+        {% for metric in report.metrics %}
+          <article class="metric{% if loop.first %} client{% endif %}">
+            <h3>{{ metric.brand }}{% if loop.first %}<span class="caption">Ваш продукт</span>{% endif %}</h3>
+            <div class="bar">
+              <strong>{{ percent(metric.recommended) }}</strong>
+              {% if coverage.ok %}
+                <meter min="0" max="{{ coverage.ok }}" value="{{ metric.recommended }}" aria-label="Доля рекомендаций {{ metric.brand }}"></meter>
+              {% endif %}
+            </div>
+            <dl class="counts">
+              {% for label, value in [('Упомянут', metric.mentioned), ('Рекомендован', metric.recommended), ('На первом месте', metric.first), ('Ссылка на сайт', metric.cited)] %}
+              <div><dt>{{ label }}</dt><dd>{{ value if value is not none else '—' }}</dd></div>
+              {% endfor %}
+            </dl>
+          </article>
+        {% endfor %}
+      </div>
+      <p class="note">На первом месте — первый рекомендованный вариант. Ссылка сама по себе не означает рекомендацию. Тире означает, что данных нет.</p>
+    </section>
+
+    {% if report.actions %}
+    <section aria-labelledby="actions">
+      <h2 id="actions">Что можно изменить</h2>
+      {% for action in report.actions %}
+        <article class="action">
+          <div class="index" aria-hidden="true">{{ '%02d' | format(loop.index) }}</div>
+          <div>
+            <h3>{{ action.action }}</h3>
+            <p>{{ action.observation }}</p>
+            {% if action.target_url %}{{ external(action.target_url, action.target_url) }}{% endif %}
+            <div class="refs" aria-label="Основания для рекомендации">
+              {% for ref in action.answer_ids %}<a href="#answer-{{ ref }}">Ответ {{ ref }}</a>{% endfor %}
+            </div>
+          </div>
+        </article>
+      {% endfor %}
+      <p class="note">Эффект правок можно оценить повторным замером с теми же вопросами.</p>
+    </section>
+    {% endif %}
+
+    {% if report.comparison %}
+    <section aria-labelledby="rivals">
+      <h2 id="rivals">Альтернативы из ответов</h2>
+      <p class="note">Условия взяты со страниц альтернатив. Они не влияют на долю рекомендаций.</p>
+      <table class="comparison" aria-labelledby="rivals">
+        <thead><tr><th>Название</th><th>Предложение</th><th>Цена</th><th>Условия</th></tr></thead>
+        <tbody>
+          {% for item in report.comparison %}
+          <tr>
+            <th scope="row">{{ external(item.url, item.name) }}</th>
+            <td data-label="Предложение">{{ item.features | join(' · ') or '—' }}</td>
+            <td data-label="Цена">{{ item.price or '—' }}</td>
+            <td data-label="Условия">{{ item.terms or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endif %}
+
+    <section aria-labelledby="evidence">
+      <h2 id="evidence">Вопросы и ответы</h2>
+      {% if snapshot.answers %}
+        <p class="note">Здесь показано {{ snapshot.answers | length }} из {{ coverage.planned }} попыток. Показатели рассчитаны по всем содержательным ответам.</p>
+        {% for question in snapshot.questions %}
+        <div class="question">
+          <h3>{{ question.text }}</h3>
+          <div>
+            {% for answer in snapshot.answers if answer.question_id == question.id %}
+            <article class="answer" id="answer-{{ answer.id }}" tabindex="-1">
+              <header>
+                <h4>{{ names[answer.provider] }}</h4>
+                <span>Повтор {{ answer.repeat }} · {{ answer.id }}</span>
+              </header>
+              {% if answer.origin == 'manual' %}<p class="origin">Введено оператором</p>{% endif %}
+              {% if answer.origin == 'olostep' %}<p class="origin">Через Olostep</p>{% endif %}
+              {% if answer.status == 'ok' %}
+                <p class="quote">{{ answer.text }}</p>
+                {% if answer.sources %}
+                  <ul aria-label="Источники ответа">
+                    {% for source in answer.sources %}
+                      <li>{{ external(source.url, source.title) }}
+                        {% if source.title %}<span>{{ source.url.split('/')[2] }}</span>{% endif %}
+                      </li>
+                    {% endfor %}
+                  </ul>
+                {% endif %}
+              {% elif answer.status == 'no_overview' %}
+                <p class="note">Сервис не показал ИИ-обзор.</p>
+              {% else %}
+                <p class="note">Ответ не получен из-за ошибки.</p>
+              {% endif %}
+            </article>
+            {% endfor %}
+          </div>
+        </div>
+        {% endfor %}
+      {% else %}
+        <p class="note">Владелец опубликовал только сводные результаты.</p>
+      {% endif %}
+    </section>
+  </main>
+  <footer>
+    <strong>GeoLab</strong>
+    <p>Доли описывают только этот набор вопросов и сервисов. Это не оценка доли рынка.</p>
+  </footer>
+</div>
+</body>
+</html>

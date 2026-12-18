@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>GeoLab · Видимость в ответах ИИ</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m5-13 5 5-5 5m5-5H8"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7m8-10v5l3 2"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="m9 15 6-6m-4-3 2-2a5 5 0 0 1 7 7l-2 2m-5 5-2 2a5 5 0 0 1-7-7l2-2"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 3v6h-6m6 0a8.6 8.6 0 1 0 .4 5"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="show" viewBox="0 0 24 24"><path d="M2 12q10-15 20 0-10 15-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><path d="M14 13a5.6 5.6 0 1 0-3-3L3 18v3h4v-3h3v-2Z"/><circle cx="17" cy="7" r=".7"/></symbol>
+    <symbol id="lab" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v7l-6 9a1.5 1.5 0 0 0 1.5 2h13a1.5 1.5 0 0 0 1.5-2l-6-9V3M7 15h10"/></symbol>
+    <symbol id="chart" viewBox="0 0 24 24"><path d="M4 19V9m8 10V4m8 15v-7"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5m5 7v5H3v-5"/></symbol>
+  </svg>
+  <header class="masthead">
+    <div class="brand">
+      {% include "geolab-mark.html" %}
+      GeoLab
+    </div>
+    <span class="mast-caption">Видимость в ответах ИИ</span>
+    <span class="connection" id="connection" hidden></span>
+    <button class="ghost mobile" id="toggle-nav" aria-controls="sidebar" aria-expanded="false" hidden>
+      <svg class="icon"><use href="#history"/></svg> История
+    </button>
+    <button class="ghost" id="logout" hidden><svg class="icon"><use href="#exit"/></svg>Выйти</button>
+  </header>
+  <noscript>Для работы с замерами включите JavaScript в браузере.</noscript>
+  <main>
+    <div id="loading" role="status">Подключаемся к GeoLab…</div>
+    <section class="auth" id="auth" hidden>
+      <div class="auth-card">
+        <form id="login">
+          {% if local %}
+          <a class="demo-link" lang="en" href="/demo">Run the English demo <span>Sample data · No key needed →</span></a>
+          {% endif %}
+          <h1>Вход в GeoLab</h1>
+          <p>Панель оператора доступна по ключу.</p>
+          <label for="secret">Ключ оператора</label>
+          <div class="field">
+            <svg class="icon"><use href="#key"/></svg>
+            <input id="secret" type="password" placeholder="Вставьте ключ" autocomplete="off" required>
+            <button type="button" class="ghost square" id="reveal" aria-label="Показать ключ" aria-pressed="false">
+              <svg class="icon"><use href="#show"/></svg>
+            </button>
+          </div>
+          <button type="submit" class="primary">Войти <svg class="icon"><use href="#arrow"/></svg></button>
+          <p class="login-hint" id="local-key" hidden>При обычном запуске на Mac скопируйте ключ из папки проекта
+            <code>pbcopy &lt; runs/operator.key</code>
+          </p>
+        </form>
+        <div class="art" aria-hidden="true">
+          <svg viewBox="0 0 420 410" fill="none">
+            <defs>
+              <pattern id="grid" width="32" height="18" patternUnits="userSpaceOnUse">
+                <path d="M0 0 32 18M32 0 0 18" stroke="#009780" stroke-opacity=".22" stroke-width=".75"/>
+              </pattern>
+              <linearGradient id="glass" x2="0" y2="100%">
+                <stop stop-color="#f8fff8"/><stop offset="1" stop-color="#b9ece1"/>
+              </linearGradient>
+              <linearGradient id="bar" x2="0" y2="100%">
+                <stop stop-color="#16ad92"/><stop offset="1" stop-color="#006b63"/>
+              </linearGradient>
+              <path id="plane" d="m210 117 168 94.5-168 94.5-168-94.5Z"/>
+              <g id="point"><ellipse rx="9" ry="5.2" fill="#007668"/><ellipse rx="17" ry="9.5" stroke="#007668"/></g>
+            </defs>
+            <g stroke="#48a991">
+              <use href="#plane" transform="translate(0 50)" fill="#b3dfcf" stroke-dasharray="3 4"/>
+              <use href="#plane" transform="translate(0 27)" fill="#d2efe2"/>
+              <path d="M42 211.5v50m336-50v50m-168 44v50" stroke-dasharray="3 4"/>
+              <use href="#plane" fill="url(#glass)"/>
+              <use href="#plane" fill="url(#grid)"/>
+            </g>
+            <g stroke="#178f7c" stroke-opacity=".4">
+              <ellipse cx="210" cy="212" rx="95" ry="54"/>
+              <ellipse cx="210" cy="212" rx="60" ry="34"/>
+              <ellipse cx="210" cy="212" rx="124" ry="70" stroke-dasharray="3 5"/>
+            </g>
+            <g transform="translate(122 214)">
+              <path d="M-23 0v-48l23 13v48Z" fill="#79d5b9"/>
+              <path d="M23 0v-48L0-35v48Z" fill="#19a588"/>
+              <path d="m0-61 23 13-23 13-23-13Z" fill="#aff0d7"/>
+            </g>
+            <g transform="translate(284 198)">
+              <path d="M-23 0v-91l23 13v91Z" fill="#40c2a3"/>
+              <path d="M23 0v-91L0-78v91Z" fill="#087e6e"/>
+              <path d="m0-104 23 13-23 13-23-13Z" fill="#91e4bf"/>
+            </g>
+            <g transform="translate(204 227)">
+              <path d="M-27 0v-134l27 15v134Z" fill="url(#bar)"/>
+              <path d="M27 0v-134L0-119v134Z" fill="#004e4a"/>
+              <path d="m0-149 27 15-27 15-27-15Z" fill="#36d6ab"/>
+              <ellipse cy="-134" rx="6" ry="3.5" fill="#fff"/>
+              <path d="M0-134v-32" stroke="#007668"/>
+              <circle cy="-170" r="5" fill="#006d62"/>
+              <circle cy="-170" r="12" stroke="#006d62" opacity=".5"/>
+            </g>
+            <use href="#point" x="257" y="246"/>
+            <use href="#point" x="160" y="250" opacity=".5"/>
+          </svg>
+        </div>
+      </div>
+    </section>
+    <div id="workspace" hidden>
+      <aside id="sidebar">
+        <button id="new" class="primary"><svg class="icon"><use href="#plus"/></svg>Новый замер</button>
+        <button id="import"><svg class="icon"><use href="#upload"/></svg>Импорт JSON</button>
+        <div class="section-title"><h2>История</h2>
+          <button id="reload" aria-label="Обновить историю" title="Обновить историю" class="ghost square">
+            <svg class="icon"><use href="#refresh"/></svg>
+          </button>
+        </div>
+        <nav id="recent" aria-label="Последние замеры"></nav>
+        <section class="usage"><h2>Лимиты проекта</h2><div id="usage"></div></section>
+      </aside>
+      <div id="content">
+        <section id="create">
+          <h1>Новый замер</h1>
+          <p class="lead">Узнайте, как часто ИИ рекомендует ваш продукт и кого предлагает вместо него.</p>
+          <form id="start" class="panel">
+            <label for="url">Ссылка на товар или услугу</label>
+            <div class="url-line">
+              <div class="field">
+                <svg class="icon"><use href="#link"/></svg>
+                <input id="url" type="url" placeholder="https://example.com/product" maxlength="2048"
+                  inputmode="url" spellcheck="false" autocomplete="off" required>
+              </div>
+              <button id="begin" class="primary">Начать замер <svg class="icon"><use href="#arrow"/></svg></button>
+            </div>
+            <div id="settings">
+              <fieldset><legend>Сервисы</legend><div class="row" id="providers"></div></fieldset>
+              <label>Повторы
+                <select id="repeats">
+                  <option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option>
+                </select>
+              </label>
+            </div>
+            <p id="estimate" aria-live="polite"></p>
+            <p id="offline" hidden>Загрузка сайтов выключена. <span id="fetch-tip" hidden>Для своего URL запустите сервер с <code>GEOLAB_FETCH=1</code>.</span></p>
+            <p id="halted" hidden>Сетевые запросы остановлены. Доступны история и симуляция.</p>
+          </form>
+          <section class="sample panel">
+            <div class="sample-copy">
+              <span class="badge mint"><svg class="icon"><use href="#lab"/></svg>Симуляция</span>
+              <h2>Посмотрите пример замера</h2>
+              <p>Вечерний практикум Kursraum в Вене. Один вопрос и шесть попыток на вымышленных данных, без расхода кредитов.</p>
+              <button id="sample">Открыть пример <svg class="icon"><use href="#arrow"/></svg></button>
+            </div>
+            <div class="preview" aria-hidden="true">
+              <div class="preview-head"><strong>Kursraum</strong><svg class="icon"><use href="#chart"/></svg></div>
+              <span>Доля рекомендаций</span>
+              <div class="preview-score"><b>50%</b> <span>2 из 4 ответов</span></div>
+              <div class="preview-grid">
+                <span>ChatGPT Search</span><i></i><i></i>
+                <span>Grok</span><i></i><i class="miss"></i>
+                <span>Google AI Overviews</span><i class="miss"></i><i></i>
+              </div>
+            </div>
+          </section>
+        </section>
+        <section id="audit" hidden></section>
+      </div>
+    </div>
+  </main>
+  <dialog id="modal" aria-labelledby="modal-heading">
+    <div class="section-title">
+      <h2 id="modal-heading"></h2>
+      <button id="dismiss" class="ghost square" aria-label="Закрыть"><svg class="icon"><use href="#close"/></svg></button>
+    </div>
+    <div id="modal-body"></div>
+    <p id="modal-notice" role="alert" hidden></p>
+  </dialog>
+  <div id="notice" role="alert" hidden></div>
+</body>
+</html>

@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.DS_Store
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.db-*
+/runs/
+/geolab-*.json
+/geolab-*.html
