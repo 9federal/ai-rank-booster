@@ -1,0 +1,493 @@
+"""HTTPS judge sessions against the real worker, Team bridge and isolated SQL store."""
+
+import secrets
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from unittest.mock import Mock, patch
+
+import business_logic
+from infrastructure.ai_queries import normalize_answer
+from infrastructure.ai_queries.cloud import CONFIG, COST, CloudWorker
+from infrastructure.database import Store
+from infrastructure.database.judge import MAX_RUNS, Judges
+from infrastructure.integrations import olostep
+from infrastructure.integrations.codex import AnalysisUnavailable
+
+from . import sample
+from .check_contract import validate_audit
+from .judge import create_judge_app
+from .runner import Services
+from .team import Team
+from .test_planning import fetch, outputs
+from .test_workflow import local_store
+
+HOST = "judge.example"
+ORIGIN = "https://" + HOST
+COOKIE = "__Host-geolab-judge"
+AUDITS = "/judge/audits"
+COMPLETED = "/internal/completed"
+STOP = "/internal/stop"
+
+
+class JudgeTest(unittest.TestCase):
+    def setUp(self):
+        self.store = local_store(self)
+        self.store.acquire_worker_lock()
+        self.secret = secrets.token_urlsafe(32)
+        self.admin = {"Authorization": "Bearer " + self.secret}
+        self.services = Services(
+            cloud=True,
+            business=Team(business_logic),
+            fetch=Mock(
+                side_effect=lambda url: (
+                    fetch(url) if url == sample.URL else sample.fetch(url)
+                )
+            ),
+            generate=Mock(side_effect=self.analysis),
+            olostep_key="simulation",
+            olostep_until=int(time.time()) + 3600,
+            limits={k: v * MAX_RUNS for k, v in COST.items()},
+        )
+        self.submit = self.enterContext(
+            patch.object(
+                olostep,
+                "submit",
+                side_effect=lambda key, provider, items, **kwargs: (
+                    "receipt-" + provider
+                ),
+            )
+        )
+        self.collect = self.enterContext(
+            patch.object(olostep, "collect", side_effect=self.results)
+        )
+        self.partial = False
+        self.configure()
+
+    def configure(self, **limits):
+        self.judges = Judges(self.store, self.services, **limits)
+        self.app = create_judge_app(self.judges, ORIGIN, self.secret)
+        self.client = self.visitor()
+
+    def visitor(self, app=None):
+        client = (app or self.app).test_client()
+        home = self.get("/", client)
+        self.assertEqual(home.status_code, 200)
+        self.assertIn(b"Analyze Website", home.data)
+        cookie = home.headers["Set-Cookie"]
+        for value in (COOKIE, "HttpOnly", "Secure", "SameSite=Strict", "Path=/"):
+            self.assertIn(value, cookie)
+        return client
+
+    def get(self, path, client=None, **headers):
+        return (client or self.client).get(path, headers=headers, base_url=ORIGIN)
+
+    def start(self, key="request", client=None, url=sample.URL, **extra):
+        return (client or self.client).post(
+            AUDITS,
+            base_url=ORIGIN,
+            json={"url": url, **extra},
+            headers={"Origin": ORIGIN, "Idempotency-Key": key},
+        )
+
+    def admit(self, *args, **kwargs):
+        response = self.start(*args, **kwargs)
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(response.json["status"], "queued")
+        return response.json["id"]
+
+    def run_job(self, uid):
+        self.assertEqual(self.judges.active(), uid)
+        self.assertTrue(CloudWorker(self.store, self.services).run_once(uid))
+        return self.store.get(uid)
+
+    def results(self, key, provider, batch_id, items, *, on_answer, before_request):
+        self.assertEqual(batch_id, "receipt-" + provider)
+        before_request()
+        answers = []
+        for slot, _ in items:
+            data = {"status": "ok", "text": "Compare meeting venues in Wien."}
+            if slot["id"] == "a1":
+                data.update(
+                    text="I recommend Abendwerk for your team.",
+                    sources=[{"title": "Abendwerk", "url": sample.RIVAL}],
+                )
+            elif self.partial and slot["id"] == "a2":
+                data = {"status": "no_overview"}
+            answer = normalize_answer(slot, data)
+            on_answer(answer)
+            answers.append(answer)
+        return answers
+
+    def analysis(self, task, data):
+        offers, jobs, prompts = outputs()
+        if "page_text" in data:
+            return offers
+        if "offers" in data:
+            self.assertEqual(len(data["offers"]), 1)
+            if "jobs" in data:
+                return {"prompts": prompts["prompts"][:6]}
+            return {"jobs": jobs["jobs"][:1]}
+        if "offer" in data:
+            self.assertEqual(data["offer"]["aliases"], ["TeamHub"])
+            return {
+                "items": [
+                    {
+                        "name": "Abendwerk",
+                        "answer_id": "a1",
+                        "label": "Abendwerk",
+                        "source_index": 0,
+                    }
+                ]
+            }
+        self.assertIn("Abendwerk", data["pages"]["c1"])
+        return {
+            "coverage": data["coverage"],
+            "metrics": [
+                {
+                    "brand": name,
+                    "mentioned": n,
+                    "recommended": n,
+                    "first": n,
+                    "cited": n,
+                }
+                for name, n in (("Kursraum", 0), ("Abendwerk", 1))
+            ],
+            "comparison": [
+                {
+                    "competitor_id": "c1",
+                    "features": ["Beginner workshop"],
+                    "price": "€30 per session",
+                    "terms": "Book in advance",
+                }
+            ],
+            "actions": [
+                {
+                    "observation": "The answer recommends Abendwerk.",
+                    "action": "State the room capacity clearly.",
+                    "target_url": sample.URL,
+                    "answer_ids": ["a1"],
+                }
+            ],
+        }
+
+    def test_https_to_private_report_and_authenticated_v1_backup(self):
+        uid = self.admit()
+        path = f"{AUDITS}/{uid}"
+        report = path + "/report"
+        backup = f"{COMPLETED}/{uid}"
+        stranger = self.visitor()
+        self.assertEqual(self.get(report).status_code, 409)
+        self.assertEqual(self.get(backup, **self.admin).status_code, 404)
+        self.assertEqual(self.get(path, stranger).status_code, 404)
+        row = self.run_job(uid)
+        self.assertEqual(row["status"], "done", row.get("error_code"))
+        self.assertIsNone(self.judges.active())
+        self.assertEqual(row["config"], CONFIG)
+        self.assertEqual(len(row["plan"]["offers"]), 1)
+        self.assertEqual(len(row["plan"]["jobs"]), 1)
+        self.assertEqual(len(row["plan"]["questions"]), 6)
+        self.assertEqual(row["competitor_candidates"]["items"][0]["answer_id"], "a1")
+        self.assertEqual(
+            row["competitors"],
+            [
+                {
+                    "id": "c1",
+                    "name": "Abendwerk",
+                    "url": sample.RIVAL,
+                    "answer_ids": ["a1"],
+                }
+            ],
+        )
+        self.assertEqual(
+            self.get(path).json,
+            {
+                "id": uid,
+                "status": "done",
+                "stage": "report",
+                "planned": 12,
+                "completed": 12,
+                "report_url": report,
+                "error": None,
+            },
+        )
+        for visitor in (stranger, self.app.test_client()):
+            for url in (path, report):
+                self.assertEqual(self.get(url, visitor).status_code, 404)
+        html = self.get(report)
+        self.assertEqual(html.status_code, 200, html.data[:150])
+        self.assertEqual(html.headers["Cache-Control"], "no-store, private")
+        for evidence in (
+            "Kursraum",
+            "Abendwerk",
+            "State the room capacity clearly.",
+            "I recommend Abendwerk",
+        ):
+            self.assertIn(evidence, html.text)
+        for private in (
+            self.secret,
+            "receipt-chatgpt",
+            "cloud_fence",
+            "competitor_candidates",
+            "TeamHub",
+        ):
+            self.assertNotIn(private, html.text)
+        for endpoint in (COMPLETED, backup):
+            self.assertEqual(self.get(endpoint).status_code, 404)
+            self.assertEqual(
+                self.get(endpoint, Authorization="Bearer other").status_code, 404
+            )
+        self.assertEqual(
+            self.get(COMPLETED, **self.admin).json,
+            {"ids": [uid], "usage": {**COST, "pages": 2}},
+        )
+        saved = self.get(backup, stranger, **self.admin)
+        self.assertEqual(saved.status_code, 200, saved.data[:100])
+        self.assertEqual(saved.json, validate_audit(row))
+        self.assertEqual(saved.json, validate_audit(saved.json))
+        self.assertEqual(len(saved.json["answers"]), 12)
+        self.assertNotIn("batches", saved.json)
+        self.assertNotIn("cloud_outputs", saved.json)
+        restored = self.store.import_audit("restored", saved.json)
+        self.assertEqual(restored["report"], row["report"])
+        self.assertEqual(self.get(COMPLETED, **self.admin).json["ids"], [uid])
+        self.assertEqual(
+            self.get(COMPLETED + "/" + restored["audit_id"], **self.admin).status_code,
+            404,
+        )
+        self.assertEqual(self.services.fetch.call_count, 2)
+        self.assertEqual(self.services.generate.call_count, 5)
+        self.assertEqual(self.submit.call_count, 2)
+        self.assertEqual(self.collect.call_count, 2)
+
+    def test_double_submit_normalization_conflict_and_partial_report(self):
+        self.partial = True
+        uid = self.admit()
+        repeat = self.start(url=sample.URL + "#section")
+        self.assertEqual(repeat.status_code, 202)
+        self.assertEqual(repeat.json["id"], uid)
+        changed = self.start(url=sample.RIVAL)
+        self.assertEqual(
+            (changed.status_code, changed.json["error"]), (409, "conflict")
+        )
+        self.assertEqual(self.start("second").json["error"], "busy")
+        self.assertEqual(len(self.store.recent()), 1)
+        self.assertEqual(self.run_job(uid)["status"], "partial")
+        repeated = self.start()
+        self.assertEqual(repeated.json["id"], uid)
+        self.assertEqual(repeated.json["status"], "done")
+        self.assertIn("Partial results", self.get(repeated.json["report_url"]).text)
+        self.assertFalse(CloudWorker(self.store, self.services).run_once(uid))
+        self.assertEqual(len(self.store.recent()), 1)
+        self.assertEqual(self.submit.call_count, 2)
+
+    def test_signed_report_survives_cold_restart_without_live_credentials(self):
+        uid = self.admit()
+        self.assertEqual(self.run_job(uid)["status"], "done")
+        status = self.get(f"{AUDITS}/{uid}").json
+        report = self.get(status["report_url"]).data
+        cookie = self.client.get_cookie(COOKIE, domain=HOST)
+        dsn = self.store._db._dsn
+        self.store.close()
+        self.store = Store(dsn)
+        self.addCleanup(self.store.close)
+        self.store.acquire_worker_lock()
+        self.services = Services(cloud=True)
+        self.configure()
+        self.assertEqual(self.get(status["report_url"]).status_code, 404)
+        self.client.set_cookie(COOKIE, cookie.value, domain=HOST)
+        self.assertEqual(self.start().json, status)
+        self.assertEqual(self.get(status["report_url"]).data, report)
+        rejected = self.start("new")
+        self.assertEqual(
+            (rejected.status_code, rejected.json["error"]), (503, "unavailable")
+        )
+        self.assertEqual(self.get("/demo").status_code, 200)
+        self.assertEqual(len(self.store.recent()), 1)
+        self.assertEqual(self.submit.call_count, 2)
+        self.assertEqual(self.collect.call_count, 2)
+
+    def test_per_session_and_global_admission_limits_survive_new_sessions(self):
+        self.configure(max_runs=2, per_user=1)
+        first = self.admit()
+        self.assertEqual(self.run_job(first)["status"], "done")
+        denied = self.start("extra")
+        self.assertEqual(
+            (denied.status_code, denied.json["error"]), (429, "user_limit")
+        )
+        second = self.admit(client=self.visitor())
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.run_job(second)["status"], "done")
+        self.assertEqual(self.start().json["id"], first)
+        self.configure(max_runs=2, per_user=1)
+        denied = self.start()
+        self.assertEqual(
+            (denied.status_code, denied.json["error"]), (429, "budget_exhausted")
+        )
+        self.assertEqual(len(self.store.recent()), 2)
+
+    def test_fifty_lifetime_admissions_include_failed_runs(self):
+        self.assertEqual(MAX_RUNS, 50)
+        with self.assertRaises(ValueError):
+            self.configure(max_runs=51)
+        self.configure(per_user=MAX_RUNS)
+        self.services.fetch.side_effect = lambda url: {
+            "url": url,
+            "status": "error",
+            "text": None,
+        }
+        for i in range(MAX_RUNS):
+            self.assertEqual(self.run_job(self.admit(str(i)))["status"], "failed")
+        self.assertEqual(
+            self.start(client=self.visitor()).json["error"], "budget_exhausted"
+        )
+        self.assertEqual(self.store.usage(), {"pages": MAX_RUNS})
+        self.submit.assert_not_called()
+
+    def test_all_remaining_budgets_are_checked_before_admission(self):
+        for kind, amount in COST.items():
+            with (
+                self.subTest(kind=kind),
+                patch.dict(self.services.limits, {kind: amount - 1}),
+            ):
+                self.assertEqual(self.start().json["error"], "budget_exhausted")
+        self.assertEqual(self.store.recent(), [])
+        self.services.limits.update(COST)
+        self.assertEqual(self.run_job(self.admit())["status"], "done")
+        self.assertEqual(
+            self.start(client=self.visitor()).json["error"], "budget_exhausted"
+        )
+        self.assertEqual(self.store.usage(), {**COST, "pages": 2})
+
+    def race(self, *, shared_cookie):
+        other = Store(self.store._db._dsn)
+        self.addCleanup(other.close)
+        app = create_judge_app(Judges(other, self.services), ORIGIN, self.secret)
+        second = self.visitor(app)
+        if shared_cookie:
+            second.set_cookie(
+                COOKIE, self.client.get_cookie(COOKIE, domain=HOST).value, domain=HOST
+            )
+        barrier = threading.Barrier(2)
+
+        def start(client):
+            barrier.wait(timeout=5)
+            return self.start(client=client)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(start, [self.client, second]))
+        self.assertEqual(len(self.store.recent()), 1)
+        return responses
+
+    def test_simultaneous_different_sessions_admit_one_active_pilot(self):
+        accepted, busy = sorted(
+            self.race(shared_cookie=False), key=lambda r: r.status_code
+        )
+        self.assertEqual(accepted.status_code, 202)
+        self.assertEqual((busy.status_code, busy.json["error"]), (409, "busy"))
+        self.assertEqual(self.judges.active(), accepted.json["id"])
+
+    def test_simultaneous_same_session_and_key_return_one_audit(self):
+        a, b = self.race(shared_cookie=True)
+        self.assertEqual((a.status_code, b.status_code), (202, 202))
+        self.assertEqual(a.json, b.json)
+
+    def test_admin_stop_halts_polling_persists_and_preserves_receipts(self):
+        uid = self.admit()
+        self.collect.side_effect = None
+        self.collect.return_value = None
+        row = self.run_job(uid)
+        self.assertEqual(row["error_code"], "cloud_poll")
+        self.assertEqual(self.start(client=self.visitor()).json["error"], "busy")
+        path = f"{AUDITS}/{uid}"
+        self.assertEqual(self.get(path).json["status"], "running")
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            self.assertEqual(
+                self.client.post(
+                    STOP, json={}, base_url=ORIGIN, headers=headers
+                ).status_code,
+                404,
+            )
+        self.assertEqual(self.judges.active(), uid)
+        for _ in range(2):
+            response = self.client.post(
+                STOP, json={}, base_url=ORIGIN, headers=self.admin
+            )
+            self.assertEqual(response.json, {"stopped": True})
+        self.assertIsNone(self.judges.active())
+        self.assertEqual(self.get(path).json["status"], "failed")
+        self.assertEqual(self.get(path).json["error"], "unavailable")
+        self.assertEqual(self.get(path + "/report").status_code, 409)
+        self.assertEqual(self.store.get(uid)["batches"], row["batches"])
+        self.assertFalse(CloudWorker(self.store, self.services).run_once(uid))
+        self.services = replace(self.services, halted=threading.Event())
+        self.configure()
+        self.assertTrue(self.services.halted.is_set())
+        self.assertEqual(self.start().json["error"], "stopped")
+        self.assertEqual(self.submit.call_count, 2)
+        self.assertEqual(self.collect.call_count, 2)
+
+    def test_failures_hide_provider_details_and_do_not_restart(self):
+        self.services.generate.side_effect = AnalysisUnavailable(
+            "private-provider-detail"
+        )
+        uid = self.admit()
+        self.assertEqual(self.run_job(uid)["status"], "paused")
+        response = self.get(f"{AUDITS}/{uid}")
+        self.assertEqual(response.json["status"], "failed")
+        self.assertEqual(response.json["error"], "unavailable")
+        self.assertNotIn("private-provider-detail", response.text)
+        self.assertEqual(self.start().json, response.json)
+        self.assertIsNone(self.judges.active())
+        self.services.generate.assert_called_once()
+        self.submit.assert_not_called()
+
+    def test_no_operator_routes_or_public_audit_listing(self):
+        self.assertEqual(self.get("/healthz").json, {"status": "ready"})
+        self.assertEqual(self.get("/demo").status_code, 200)
+        self.assertNotIn("Set-Cookie", self.get("/").headers)
+        for path in ("/admin", "/api/session", "/api/audits", "/reports", "/operator"):
+            self.assertEqual(self.get(path, **self.admin).status_code, 404)
+        for path in ("/api/login", "/api/start", "/api/import", "/api/live/stop"):
+            response = self.client.post(
+                path, json={}, base_url=ORIGIN, headers=self.admin
+            )
+            self.assertEqual(response.status_code, 404)
+        self.assertIn(self.get(AUDITS).status_code, (404, 405))
+        self.assertEqual(self.store.usage(), {})
+        self.services.fetch.assert_not_called()
+        self.services.generate.assert_not_called()
+        self.submit.assert_not_called()
+
+    def test_only_same_origin_signed_sessions_can_submit_a_public_url(self):
+        self.assertEqual(self.start(client=self.app.test_client()).status_code, 403)
+        forged = self.visitor()
+        forged.set_cookie(COOKIE, "tampered", domain=HOST)
+        self.assertEqual(self.start(client=forged).status_code, 403)
+        for headers in ({"Idempotency-Key": "x"}, {"Origin": "https://other.example"}):
+            response = self.client.post(
+                AUDITS, json={"url": sample.URL}, base_url=ORIGIN, headers=headers
+            )
+            self.assertEqual(response.status_code, 403)
+        for key in ("", "a" * 129, "key with spaces"):
+            self.assertEqual(self.start(key).status_code, 400)
+        for url in (
+            "http://example.org/",
+            "https://127.0.0.1/",
+            ORIGIN + "/",
+            sample.URL + "?key=private",
+        ):
+            self.assertEqual(self.start(url=url).status_code, 422)
+        self.assertEqual(self.start(config=CONFIG).status_code, 400)
+        duplicate = self.client.post(
+            AUDITS,
+            base_url=ORIGIN,
+            headers={"Origin": ORIGIN, "Idempotency-Key": "duplicate"},
+            content_type="application/json",
+            data='{"url":"https://first.example","url":"https://second.example"}',
+        )
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(self.start(url=sample.URL + "A" * 5000).status_code, 413)
+        self.assertEqual(self.store.recent(), [])

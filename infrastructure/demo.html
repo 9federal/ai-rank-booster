@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-yePDLDTNWZa+KVWRHSa8obHKEbxFGkC96z5+7Gogaeg='; base-uri 'none'; form-action 'none'">
+  <style>:root {
+  --ink: #182526;
+  --muted: #526461;
+  --line: #d7dfdc;
+  --accent: #006d62;
+  --mist: #e4f1ed;
+  --paper: #f6f7f4;
+  color: var(--ink);
+  background: var(--paper);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box; }
+body, h1, h2, h3, h4, p, dl, dd, ul { margin: 0; }
+body { overflow-wrap: anywhere; }
+a { color: var(--accent); text-underline-offset: .22em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+.external::after { content: " ↗"; font-size: .85em; }
+.sheet { width: min(1120px, 91%); margin: 0 auto; }
+.masthead, .sample, footer, .answer header, .logo, .refs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1.2rem;
+}
+.masthead { padding: 1.35rem 0; border-bottom: 1px solid var(--ink); }
+.logo { gap: .65rem; font-size: 1.4rem; letter-spacing: -.05em; }
+.caption, .badge, .warning {
+  font-size: .72rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: .07em;
+}
+.caption { color: var(--muted); }
+.badge { padding: .38rem .7rem; background: var(--ink); color: #fff; border-radius: 4px; }
+.summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(290px, .48fr);
+  gap: 2rem;
+  align-items: center;
+  padding: clamp(2.4rem, 5vw, 4.5rem) 0;
+}
+h1 { font-size: clamp(2.5rem, 6vw, 5rem); line-height: 1.05; letter-spacing: -.055em; }
+.product { margin: .7rem 0 .45rem; font-size: clamp(1.05rem, 1.8vw, 1.35rem); }
+.summary .external, .action .external { font-size: .9rem; }
+.score { padding-left: 2rem; border-left: 1px solid var(--line); }
+.score strong {
+  display: block;
+  color: var(--accent);
+  font-size: clamp(3.75rem, 6.5vw, 5.2rem);
+  line-height: 1;
+  letter-spacing: -.06em;
+  margin: .35rem 0 .6rem;
+}
+.sample { padding: 1.05rem 1.35rem; background: #e8ece8; border-radius: 6px; font-size: .9rem; }
+.sample > div { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.15rem; }
+.warning { color: #804100; }
+.sample p, .note, footer p, .answer header span { color: var(--muted); }
+.sample b { margin-left: .25rem; color: var(--ink); }
+.sample p span { margin: 0 .55rem; }
+section { margin-block: clamp(2.8rem, 5vw, 4.7rem); }
+h2 { font-size: clamp(1.7rem, 3vw, 2.25rem); letter-spacing: -.035em; line-height: 1.2; }
+h3 { font-size: 1.23rem; line-height: 1.3; letter-spacing: -.02em; }
+.note { margin-top: .65rem; font-size: .94rem; }
+.metrics, .comparison, .question, h2 + .action { margin-top: 1.4rem; }
+.metrics { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: white; }
+.metric {
+  display: grid;
+  grid-template-columns: 1fr 1fr 2.4fr;
+  align-items: center;
+  gap: 1.75rem;
+  padding: 1.55rem 1.65rem;
+  --fill: #6a827f;
+}
+.metric + .metric, .action, .question, .comparison tr { border-top: 1px solid var(--line); }
+.metric.client { --fill: var(--accent); background: var(--mist); }
+.client .caption { display: block; margin-top: .3rem; color: var(--accent); }
+.bar { display: flex; align-items: center; gap: .85rem; }
+.bar strong { font-size: 1.5rem; letter-spacing: -.035em; }
+.client .bar strong { color: var(--accent); }
+meter { flex: 1; min-width: 35px; height: 9px; border: 0; background: var(--line); border-radius: 10px; }
+meter::-webkit-meter-bar { background: var(--line); border: 0; border-radius: 10px; height: 9px; }
+meter::-webkit-meter-optimum-value { background: var(--fill); border-radius: 10px; }
+meter::-moz-meter-bar { background: var(--fill); border-radius: 10px; }
+.counts { display: grid; grid-template-columns: repeat(4, 1fr); gap: .65rem; }
+.counts div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.counts dt { font-size: .8rem; color: var(--muted); line-height: 1.25; }
+.counts dd { font-size: 1.35rem; font-weight: 620; margin-bottom: .15rem; }
+.action { display: grid; grid-template-columns: auto 1fr; gap: 1.2rem; padding: 1.65rem 0; }
+.index { color: var(--accent); font-size: 1.1rem; line-height: 1.45; font-weight: 650; }
+.action p { margin: .6rem 0; max-width: 75ch; }
+.refs { justify-content: flex-start; margin-top: 1rem; gap: .5rem; }
+.refs a {
+  font-weight: 600;
+  font-size: .85rem;
+  text-decoration: none;
+  padding: .38rem .65rem;
+  border-radius: 4px;
+  background: var(--mist);
+}
+.refs a:hover { color: #fff; background: var(--accent); }
+.comparison { text-align: left; width: 100%; border-collapse: collapse; table-layout: fixed; }
+.comparison th, .comparison td { padding: 1rem .75rem; vertical-align: top; }
+.comparison thead th { font-size: .85rem; color: var(--muted); font-weight: 500; }
+.comparison thead th:nth-child(2) { width: 33%; }
+.comparison tbody { background: #fff; }
+.question {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 2.25rem;
+  padding-top: 1.45rem;
+}
+.answer {
+  background: white;
+  padding: 1.35rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  scroll-margin-top: 1.5rem;
+}
+.answer + .answer { margin-top: .8rem; }
+.answer:target { outline: 3px solid var(--accent); outline-offset: 1px; background: var(--mist); }
+.answer header span { font-size: .85rem; }
+.origin, .answer li span { font-size: .8rem; color: var(--muted); }
+.answer li span { margin-left: .4rem; }
+.quote { white-space: pre-wrap; margin-top: .7rem; }
+.answer ul { list-style: none; padding: .75rem 0 0; display: flex; flex-wrap: wrap; gap: .55rem 1rem; }
+.answer li { font-size: .88rem; }
+footer { border-top: 1px solid var(--ink); padding: 1.5rem 0 2.75rem; font-size: .88rem; }
+@media screen and (min-width: 761px) {
+  .question > h3 { position: sticky; top: 1.5rem; align-self: start; }
+}
+@media (max-width: 1100px) {
+  .metric { grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .counts { grid-column: 1 / -1; }
+  .counts dd { font-size: 1.1rem; }
+}
+@media screen and (max-width: 760px) {
+  .summary, .question { grid-template-columns: 1fr; }
+  .summary { gap: 1.4rem; padding-block: 2rem; }
+  .score { border-left: 0; padding: 1.35rem 0 0; border-top: 1px solid var(--line); }
+  .sample, .metric, .answer { padding: 1rem; }
+  .masthead > .caption { display: none; }
+  .action { gap: .65rem; }
+  .question { gap: 1.2rem; }
+  .comparison, .comparison tbody, .comparison tr, .comparison td, .comparison th { display: block; }
+  .comparison thead { display: none; }
+  .comparison tr { padding: .6rem 1rem 1rem; }
+  .comparison td, .comparison th { padding: .45rem 0; }
+  .comparison td::before { content: attr(data-label); display: block; font-size: .82rem; color: var(--muted); }
+}
+@media screen and (max-width: 510px) {
+  .metric { grid-template-columns: 1fr; }
+  .counts { grid-template-columns: repeat(2, 1fr); gap: .9rem; }
+  .bar { gap: 1.45rem; }
+  meter { width: 100%; }
+  .answer header { gap: .25rem .8rem; }
+  .badge { max-width: 56%; font-size: .62rem; }
+}
+@media print {
+  @page { margin: 15mm; }
+  :root { background: white; font-size: 10pt; }
+  .sheet { width: 100%; }
+  .masthead, footer { padding-block: .8rem; }
+  .badge { color: var(--ink); background: white; border: 1px solid; }
+  .summary { padding: 1.4rem 0; gap: 1rem; grid-template-columns: 2fr 1fr; }
+  .score { padding-left: 1rem; }
+  h1, .score strong { font-size: 2.45rem; }
+  .product { font-size: 1rem; }
+  section { margin: 1.75rem 0; }
+  h2 { font-size: 1.45rem; }
+  .metric, .action, .sample, .answer { padding: .8rem; }
+  .metrics { overflow: visible; }
+  .question { display: block; padding-top: .8rem; }
+  .question > h3 { margin-bottom: .8rem; }
+  .answer:target { outline: none; }
+  .metric, .action, .answer, .comparison tr { break-inside: avoid; }
+  h2, h3, h2 + .note { break-after: avoid; }
+}
+
+/* English fixture, including the self-contained file in the release. */
+.demo .summary .caption { margin-bottom: .6rem; }
+.demo .product { max-width: 32em; }
+.demo section { margin-block: clamp(2.1rem, 3.5vw, 3rem); }
+.demo .pages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; margin-top: 1.4rem; }
+.demo .pages .answer { margin: 0; }
+.demo h4 { margin: 0; }
+.demo .action { padding-bottom: 0; }
+.demo #method + p { max-width: 78ch; }
+.demo .score strong { margin-top: 0; }
+.demo #scenarios {
+  margin: 1.5rem 0 0; padding: 0; border: 0; min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: .6rem;
+}
+.demo legend { float: left; padding: .6rem 1rem .6rem 0; font-weight: 600; }
+.demo label { cursor: pointer; background: white; border: 1px solid var(--line); border-radius: 2rem; padding: .55rem 1rem; }
+.demo label:has(:checked) { background: var(--accent); color: white; }
+.demo input { margin: 0 .4rem 0 0; accent-color: var(--ink); }
+.demo .summary { padding: 2rem 0; }
+.demo .summary > div:first-child { display: flex; flex-direction: column; }
+.demo .summary .refs { order: 1; }
+.demo #scenarios:has([value="time"]:checked) ~ #budget,
+.demo #scenarios:has([value="budget"]:checked) ~ #time { display: none; }
+</style>
+  <title>GeoLab · Workshop recommendations</title>
+</head>
+<body class="demo">
+<div class="sheet">
+  <header class="masthead">
+    <strong class="logo"><svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true">
+  <path fill="#006d62" d="M18 1 35 10 18 19 1 10Z"/>
+  <path fill="#00a38b" d="M1 18 5.5 15.6 18 22.2 30.5 15.6 35 18 18 27Z"/>
+  <path fill="#62c9ab" d="m1 8 4.5-2.4L18 12.2 30.5 5.6 35 8 18 17Z" transform="translate(0 18)"/>
+  <ellipse cx="18" cy="10" rx="4.25" ry="2.55" fill="white"/>
+</svg>GeoLab</strong>
+    <span class="badge">Demo · Fictional data</span>
+      <a href="#method">How this works</a>
+  </header>
+  <main>
+    <fieldset id="scenarios">
+      <legend>What matters to the buyer?</legend>
+      <label><input type="radio" name="scenario" value="time" checked> After 6 pm</label>
+      <label><input type="radio" name="scenario" value="budget"> €25 or less</label>
+    </fieldset>
+    <div class="scenario" id="time">
+    <div class="summary">
+      <div>
+        <p class="caption">Hands-on AI workshop · Vienna</p>
+        <h1>Kursraum</h1>
+        <p class="refs"><a href="#time-actions">See the suggested change ↓</a></p>
+        <p class="product">“Where in Vienna can I try AI tools after 6 pm if I’m a beginner?”</p>
+        <p class="note">One buyer question · Three simulated services · Two runs each</p>
+      </div>
+      <div class="score">
+        <p class="caption">Recommendation rate</p>
+        <strong>50%</strong>
+        <p>2 of 4 answers recommend Kursraum.</p>
+      </div>
+    </div>
+
+    <aside class="sample" aria-label="Coverage">
+      <div>
+        <span class="warning">Partial results</span>
+        <strong>4 usable answers from 6 attempts</strong>
+      </div>
+      <p><a href="#time-answer-a4">1 timeout</a><span>·</span><a href="#time-answer-a5">1 missing AI overview</a></p>
+    </aside>
+
+    <section aria-labelledby="time-signals">
+      <h2 id="time-signals">Who gets recommended?</h2>
+      <div class="metrics">
+          <article class="metric client">
+            <h3>Kursraum<span class="caption">Your workshop</span></h3>
+            <div class="bar">
+              <strong>50%</strong>
+              <meter min="0" max="4" value="2" aria-label="Kursraum recommendation rate"></meter>
+            </div>
+            <dl class="counts">
+              <div><dt>Mentioned</dt><dd>3</dd></div>
+              <div><dt>Recommended</dt><dd>2</dd></div>
+              <div><dt>First pick</dt><dd>1</dd></div>
+              <div><dt>Cited</dt><dd>2</dd></div>
+            </dl>
+          </article>
+          <article class="metric">
+            <h3>Abendwerk</h3>
+            <div class="bar">
+              <strong>75%</strong>
+              <meter min="0" max="4" value="3" aria-label="Abendwerk recommendation rate"></meter>
+            </div>
+            <dl class="counts">
+              <div><dt>Mentioned</dt><dd>3</dd></div>
+              <div><dt>Recommended</dt><dd>3</dd></div>
+              <div><dt>First pick</dt><dd>3</dd></div>
+              <div><dt>Cited</dt><dd>2</dd></div>
+            </dl>
+          </article>
+      </div>
+      <p class="note">An answer can recommend both workshops. Only usable answers count toward the rates.</p>
+    </section>
+
+    <section aria-labelledby="time-actions">
+      <h2 id="time-actions">What to change</h2>
+        <article class="action">
+          <div class="index" aria-hidden="true">01</div>
+          <div>
+            <h3>Show the exact start time for the evening workshop next to the booking button.</h3>
+            <p>Two answers flag the missing start time for the Kursraum workshop.</p>
+            <div class="refs" aria-label="Supporting evidence">
+<a href="#time-answer-a2">Answer a2 ↓</a><a href="#time-answer-a3">Answer a3 ↓</a>              <a href="#time-sources">Compare workshop pages ↓</a>
+            </div>
+          </div>
+        </article>
+    </section>
+
+    <section aria-labelledby="time-sources">
+      <h2 id="time-sources">What the workshop pages say</h2>
+      <div class="pages">
+          <article class="answer" id="time-source-1" tabindex="-1">
+            <h3>kursraum.example</h3>
+            <p class="quote">Kursraum. Evening AI workshop for beginners in Vienna. €25 per session.</p>
+          </article>
+          <article class="answer" id="time-source-2" tabindex="-1">
+            <h3>abendwerk.example</h3>
+            <p class="quote">Abendwerk. Beginner workshop at 7 pm. €30 per session. Book in advance.</p>
+          </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="time-evidence">
+      <h2 id="time-evidence">Check the answers</h2>
+      <p class="note">The service names identify simulated responses. Each citation opens a fictional page excerpt above.</p>
+      <div class="question">
+        <h3>Where in Vienna can I try AI tools after 6 pm if I’m a beginner?</h3>
+        <div>
+          <article class="answer" id="time-answer-a1" tabindex="-1">
+            <header>
+              <h4>ChatGPT Search</h4>
+              <span>Run 1 · a1</span>
+            </header>
+              <p class="quote">My first pick is Abendwerk for its 7 pm workshop. I also recommend the evening class at Kursraum.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#time-source-2">Source · Abendwerk ↑</a></li>
+              </ul>
+          </article>
+          <article class="answer" id="time-answer-a2" tabindex="-1">
+            <header>
+              <h4>ChatGPT Search</h4>
+              <span>Run 2 · a2</span>
+            </header>
+              <p class="quote">I recommend Abendwerk because it starts at 7 pm. Kursraum does not list a start time.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#time-source-1">Source · Kursraum ↑</a></li>
+              </ul>
+          </article>
+          <article class="answer" id="time-answer-a3" tabindex="-1">
+            <header>
+              <h4>Grok</h4>
+              <span>Run 1 · a3</span>
+            </header>
+              <p class="quote">I recommend the evening workshop at Kursraum. The page gives no start time, so check before booking.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#time-source-1">Source · Kursraum ↑</a></li>
+              </ul>
+          </article>
+          <article class="answer" id="time-answer-a4" tabindex="-1">
+            <header>
+              <h4>Grok</h4>
+              <span>Run 2 · a4</span>
+            </header>
+              <p class="note">The request timed out. Excluded from the rates.</p>
+          </article>
+          <article class="answer" id="time-answer-a5" tabindex="-1">
+            <header>
+              <h4>Google AI Overviews</h4>
+              <span>Run 1 · a5</span>
+            </header>
+              <p class="note">No AI overview appeared. Excluded from the rates.</p>
+          </article>
+          <article class="answer" id="time-answer-a6" tabindex="-1">
+            <header>
+              <h4>Google AI Overviews</h4>
+              <span>Run 2 · a6</span>
+            </header>
+              <p class="quote">Abendwerk is my pick for beginners. The workshop starts at 7 pm.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#time-source-2">Source · Abendwerk ↑</a></li>
+              </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+    </div>
+    <div class="scenario" id="budget">
+    <div class="summary">
+      <div>
+        <p class="caption">Hands-on AI workshop · Vienna</p>
+        <h1>Kursraum</h1>
+        <p class="refs"><a href="#budget-actions">See the suggested change ↓</a></p>
+        <p class="product">“Where in Vienna can I try AI tools as a beginner for €25 or less per session?”</p>
+        <p class="note">One buyer question · Three simulated services · Two runs each</p>
+      </div>
+      <div class="score">
+        <p class="caption">Recommendation rate</p>
+        <strong>100%</strong>
+        <p>4 of 4 answers recommend Kursraum.</p>
+      </div>
+    </div>
+
+    <aside class="sample" aria-label="Coverage">
+      <div>
+        <span class="warning">Partial results</span>
+        <strong>4 usable answers from 6 attempts</strong>
+      </div>
+      <p><a href="#budget-answer-a4">1 timeout</a><span>·</span><a href="#budget-answer-a5">1 missing AI overview</a></p>
+    </aside>
+
+    <section aria-labelledby="budget-signals">
+      <h2 id="budget-signals">Who gets recommended?</h2>
+      <div class="metrics">
+          <article class="metric client">
+            <h3>Kursraum<span class="caption">Your workshop</span></h3>
+            <div class="bar">
+              <strong>100%</strong>
+              <meter min="0" max="4" value="4" aria-label="Kursraum recommendation rate"></meter>
+            </div>
+            <dl class="counts">
+              <div><dt>Mentioned</dt><dd>4</dd></div>
+              <div><dt>Recommended</dt><dd>4</dd></div>
+              <div><dt>First pick</dt><dd>4</dd></div>
+              <div><dt>Cited</dt><dd>4</dd></div>
+            </dl>
+          </article>
+          <article class="metric">
+            <h3>Abendwerk</h3>
+            <div class="bar">
+              <strong>0%</strong>
+              <meter min="0" max="4" value="0" aria-label="Abendwerk recommendation rate"></meter>
+            </div>
+            <dl class="counts">
+              <div><dt>Mentioned</dt><dd>3</dd></div>
+              <div><dt>Recommended</dt><dd>0</dd></div>
+              <div><dt>First pick</dt><dd>0</dd></div>
+              <div><dt>Cited</dt><dd>2</dd></div>
+            </dl>
+          </article>
+      </div>
+      <p class="note">An answer can recommend both workshops. Only usable answers count toward the rates.</p>
+    </section>
+
+    <section aria-labelledby="budget-actions">
+      <h2 id="budget-actions">What to change</h2>
+        <article class="action">
+          <div class="index" aria-hidden="true">01</div>
+          <div>
+            <h3>Next to the €25 price, say whether participants need a paid AI account and list any extra cost.</h3>
+            <p>Two answers question whether the €25 fee covers access to AI tools.</p>
+            <div class="refs" aria-label="Supporting evidence">
+<a href="#budget-answer-a2">Answer a2 ↓</a><a href="#budget-answer-a3">Answer a3 ↓</a>              <a href="#budget-sources">Compare workshop pages ↓</a>
+            </div>
+          </div>
+        </article>
+    </section>
+
+    <section aria-labelledby="budget-sources">
+      <h2 id="budget-sources">What the workshop pages say</h2>
+      <div class="pages">
+          <article class="answer" id="budget-source-1" tabindex="-1">
+            <h3>kursraum.example</h3>
+            <p class="quote">Kursraum. Evening AI workshop for beginners in Vienna. €25 per session.</p>
+          </article>
+          <article class="answer" id="budget-source-2" tabindex="-1">
+            <h3>abendwerk.example</h3>
+            <p class="quote">Abendwerk. Beginner workshop at 7 pm. €30 per session. Book in advance.</p>
+          </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="budget-evidence">
+      <h2 id="budget-evidence">Check the answers</h2>
+      <p class="note">The service names identify simulated responses. Each citation opens a fictional page excerpt above.</p>
+      <div class="question">
+        <h3>Where in Vienna can I try AI tools as a beginner for €25 or less per session?</h3>
+        <div>
+          <article class="answer" id="budget-answer-a1" tabindex="-1">
+            <header>
+              <h4>ChatGPT Search</h4>
+              <span>Run 1 · a1</span>
+            </header>
+              <p class="quote">I recommend Kursraum at €25 per session. Abendwerk costs €30, which puts it €5 over budget.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#budget-source-1">Source · Kursraum ↑</a></li>
+                  <li><a href="#budget-source-2">Source · Abendwerk ↑</a></li>
+              </ul>
+          </article>
+          <article class="answer" id="budget-answer-a2" tabindex="-1">
+            <header>
+              <h4>ChatGPT Search</h4>
+              <span>Run 2 · a2</span>
+            </header>
+              <p class="quote">Go with Kursraum. Its €25 class fits your budget, unlike Abendwerk. Check whether access to the AI tools costs extra.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#budget-source-1">Source · Kursraum ↑</a></li>
+              </ul>
+          </article>
+          <article class="answer" id="budget-answer-a3" tabindex="-1">
+            <header>
+              <h4>Grok</h4>
+              <span>Run 1 · a3</span>
+            </header>
+              <p class="quote">I recommend the beginner workshop at Kursraum. The €25 fee leaves no room for extras, and the page does not say whether you need a paid AI account.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#budget-source-1">Source · Kursraum ↑</a></li>
+              </ul>
+          </article>
+          <article class="answer" id="budget-answer-a4" tabindex="-1">
+            <header>
+              <h4>Grok</h4>
+              <span>Run 2 · a4</span>
+            </header>
+              <p class="note">The request timed out. Excluded from the rates.</p>
+          </article>
+          <article class="answer" id="budget-answer-a5" tabindex="-1">
+            <header>
+              <h4>Google AI Overviews</h4>
+              <span>Run 1 · a5</span>
+            </header>
+              <p class="note">No AI overview appeared. Excluded from the rates.</p>
+          </article>
+          <article class="answer" id="budget-answer-a6" tabindex="-1">
+            <header>
+              <h4>Google AI Overviews</h4>
+              <span>Run 2 · a6</span>
+            </header>
+              <p class="quote">Kursraum is my pick for beginners at €25 a session. I would rule out Abendwerk at €30.</p>
+              <ul aria-label="Citations">
+                  <li><a href="#budget-source-1">Source · Kursraum ↑</a></li>
+                  <li><a href="#budget-source-2">Source · Abendwerk ↑</a></li>
+              </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+    </div>
+    <section aria-labelledby="method">
+      <h2 id="method">How this works</h2>
+      <p class="note">For each question, GeoLab schedules six attempts, saves the results in a temporary SQLite database, checks the data and builds a report. The pages, plan, replies, competitor, counts and suggested change come from a fixed example. No AI or search service receives a request.</p>
+<p class="note">This file contains both saved results. Run the project locally to repeat the workflow.</p>    </section>
+  </main>
+  <footer>
+    <strong>GeoLab</strong>
+    <a href="#scenarios">Compare buyer needs ↑</a>
+  </footer>
+</div>
+</body>
+</html>

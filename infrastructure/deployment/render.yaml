@@ -1,0 +1,28 @@
+# Choose this file as the Blueprint Path from the repository root.
+services:
+  - type: web
+    name: geolab-reports
+    runtime: python
+    region: frankfurt
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install -r infrastructure/deployment/requirements.txt
+    startCommand: python -m infrastructure.deployment.render
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.14.10"
+      - key: GEOLAB_PUBLIC
+        value: "1"
+      - key: GEOLAB_OPERATOR_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: geolab-reports-db
+          property: connectionString
+
+databases:
+  - name: geolab-reports-db
+    region: frankfurt
+    plan: free
+    ipAllowList: []

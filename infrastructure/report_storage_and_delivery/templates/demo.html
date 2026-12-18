@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  {% if embedded_css is defined %}
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-{{ css_hash }}'; base-uri 'none'; form-action 'none'">
+  <style>{{ embedded_css }}</style>
+  {% else %}
+  <link rel="stylesheet" href="{{ url_for('delivery.static', filename='report.css') }}">
+  {% endif %}
+  <title>GeoLab · Workshop recommendations</title>
+</head>
+<body class="demo">
+{% set names = {'chatgpt_search': 'ChatGPT Search', 'grok': 'Grok', 'google_ai_overviews': 'Google AI Overviews'} %}
+{% macro rate(metric, coverage) -%}
+  {{ '%g' | format(metric.recommended * 100 / coverage.ok) }}%
+{%- endmacro %}
+<div class="sheet">
+  <header class="masthead">
+    <strong class="logo">{% include "geolab-mark.html" %}GeoLab</strong>
+    <span class="badge">Demo · Fictional data</span>
+    {% if embedded_css is defined %}
+      <a href="#method">How this works</a>
+    {% else %}
+      <a href="/demo">Run demo again ↻</a>
+    {% endif %}
+  </header>
+  <main>
+    <fieldset id="scenarios">
+      <legend>What matters to the buyer?</legend>
+      <label><input type="radio" name="scenario" value="time" checked> After 6 pm</label>
+      <label><input type="radio" name="scenario" value="budget"> €25 or less</label>
+    </fieldset>
+    {% for key, scenario in scenarios.items() %}
+    {% set snapshot = scenario.snapshot %}
+    {% set sources = scenario.sources %}
+    {% set report = snapshot.report %}
+    {% set coverage = report.coverage %}
+    {% set client = report.metrics[0] %}
+    <div class="scenario" id="{{ key }}">
+    <div class="summary">
+      <div>
+        <p class="caption">{{ snapshot.product }} · {{ snapshot.market }}</p>
+        <h1>{{ snapshot.brand }}</h1>
+        <p class="refs"><a href="#{{ key }}-actions">See the suggested change ↓</a></p>
+        <p class="product">“{{ snapshot.questions[0].text }}”</p>
+        <p class="note">One buyer question · Three simulated services · Two runs each</p>
+      </div>
+      <div class="score">
+        <p class="caption">Recommendation rate</p>
+        <strong>{{ rate(client, coverage) }}</strong>
+        <p>{{ client.recommended }} of {{ coverage.ok }} answers recommend {{ client.brand }}.</p>
+      </div>
+    </div>
+
+    <aside class="sample" aria-label="Coverage">
+      <div>
+        <span class="warning">Partial results</span>
+        <strong>{{ coverage.ok }} usable answers from {{ coverage.planned }} attempts</strong>
+      </div>
+      <p><a href="#{{ key }}-answer-a4">{{ coverage.error }} timeout</a><span>·</span><a href="#{{ key }}-answer-a5">{{ coverage.no_overview }} missing AI overview</a></p>
+    </aside>
+
+    <section aria-labelledby="{{ key }}-signals">
+      <h2 id="{{ key }}-signals">Who gets recommended?</h2>
+      <div class="metrics">
+        {% for metric in report.metrics %}
+          <article class="metric{% if loop.first %} client{% endif %}">
+            <h3>{{ metric.brand }}{% if loop.first %}<span class="caption">Your workshop</span>{% endif %}</h3>
+            <div class="bar">
+              <strong>{{ rate(metric, coverage) }}</strong>
+              <meter min="0" max="{{ coverage.ok }}" value="{{ metric.recommended }}" aria-label="{{ metric.brand }} recommendation rate"></meter>
+            </div>
+            <dl class="counts">
+              {% for label, value in [('Mentioned', metric.mentioned), ('Recommended', metric.recommended), ('First pick', metric.first), ('Cited', metric.cited)] %}
+              <div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+              {% endfor %}
+            </dl>
+          </article>
+        {% endfor %}
+      </div>
+      <p class="note">An answer can recommend both workshops. Only usable answers count toward the rates.</p>
+    </section>
+
+    <section aria-labelledby="{{ key }}-actions">
+      <h2 id="{{ key }}-actions">What to change</h2>
+      {% for action in report.actions %}
+        <article class="action">
+          <div class="index" aria-hidden="true">{{ '%02d' | format(loop.index) }}</div>
+          <div>
+            <h3>{{ action.action }}</h3>
+            <p>{{ action.observation }}</p>
+            <div class="refs" aria-label="Supporting evidence">
+              {% for ref in action.answer_ids %}<a href="#{{ key }}-answer-{{ ref }}">Answer {{ ref }} ↓</a>{% endfor %}
+              <a href="#{{ key }}-sources">Compare workshop pages ↓</a>
+            </div>
+          </div>
+        </article>
+      {% endfor %}
+    </section>
+
+    <section aria-labelledby="{{ key }}-sources">
+      <h2 id="{{ key }}-sources">What the workshop pages say</h2>
+      <div class="pages">
+        {% for url, text in sources.items() %}
+          <article class="answer" id="{{ key }}-source-{{ loop.index }}" tabindex="-1">
+            <h3>{{ url.split('/')[2] }}</h3>
+            <p class="quote">{{ text }}</p>
+          </article>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section aria-labelledby="{{ key }}-evidence">
+      <h2 id="{{ key }}-evidence">Check the answers</h2>
+      <p class="note">The service names identify simulated responses. Each citation opens a fictional page excerpt above.</p>
+      <div class="question">
+        <h3>{{ snapshot.questions[0].text }}</h3>
+        <div>
+          {% for answer in snapshot.answers %}
+          <article class="answer" id="{{ key }}-answer-{{ answer.id }}" tabindex="-1">
+            <header>
+              <h4>{{ names[answer.provider] }}</h4>
+              <span>Run {{ answer.repeat }} · {{ answer.id }}</span>
+            </header>
+            {% if answer.status == 'ok' %}
+              <p class="quote">{{ answer.text }}</p>
+              <ul aria-label="Citations">
+                {% for source in answer.sources %}
+                  <li><a href="#{{ key }}-source-{{ (sources | list).index(source.url) + 1 }}">Source · {{ source.title }} ↑</a></li>
+                {% endfor %}
+              </ul>
+            {% elif answer.status == 'no_overview' %}
+              <p class="note">No AI overview appeared. Excluded from the rates.</p>
+            {% else %}
+              <p class="note">The request timed out. Excluded from the rates.</p>
+            {% endif %}
+          </article>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+    </div>
+    {% endfor %}
+    <section aria-labelledby="method">
+      <h2 id="method">How this works</h2>
+      <p class="note">For each question, GeoLab schedules six attempts, saves the results in a temporary SQLite database, checks the data and builds a report. The pages, plan, replies, competitor, counts and suggested change come from a fixed example. No AI or search service receives a request.</p>
+      {% if embedded_css is defined %}<p class="note">This file contains both saved results. Run the project locally to repeat the workflow.</p>{% endif %}
+    </section>
+  </main>
+  <footer>
+    <strong>GeoLab</strong>
+    <a href="#scenarios">Compare buyer needs ↑</a>
+  </footer>
+</div>
+</body>
+</html>
