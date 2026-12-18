@@ -112,6 +112,7 @@ class Link(Input):
 
 
 class Prompt(Link):
+    language: Text | None = None
     text: Annotated[Text, Field(max_length=2000)]
 
 
@@ -216,7 +217,7 @@ def _question_groups(prompts):
                 "links": [],
             },
         )
-        link = p.model_dump(exclude={"text"})
+        link = p.model_dump(exclude={"text", "language"})
         if p.text != question["text"]:
             link["original_text"] = p.text
         question["links"].append(link)
@@ -255,6 +256,9 @@ def _job(job):
 def _assemble(extraction, jobs, prompts):
     """Map both callback and checkpoint inputs to the same private v1 plan."""
     company, offers = extraction["company"], extraction["offers"]
+    for p in prompts:
+        if "language" in p.model_fields_set:
+            require(p.language == company["language"], "language_mismatch")
     return {
         "offer": {"url": extraction["url"], **_summary(company, offers, jobs)},
         "company": company,

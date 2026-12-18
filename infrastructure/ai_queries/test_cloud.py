@@ -295,6 +295,58 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(len(set(self.retrieved)), 12)
         self.assertEqual(len(self.posts), 2)
 
+    def _slow_google(self, key, path, *args, **kwargs):
+        result = self.request(key, path, *args, **kwargs)
+        if path.endswith("receipt2") and self.pending:
+            result["status"] = "in_progress"
+        elif path.endswith("receipt1"):
+            result["status"] = "completed"
+        elif "/receipt2/items?" in path and self.pending:
+            result["items"] = result["items"][:-1]
+        return result
+
+    def test_slow_google_progress_then_restart_uses_only_new_retrievals(self):
+        self.pending = True
+        with patch.object(olostep, "_request", self._slow_google):
+            for expected in [6, 6, 11]:
+                row = self.tick()
+                self.assertEqual(len(row["answers"]), expected)
+                self.now = row["cloud_poll_at"]
+            self.restart()
+            self.pending = False
+            row = self.tick()
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(len(set(self.retrieved)), 12)
+        self.assertEqual(len(self.retrieved), 12)
+
+    def test_stalled_item_closes_as_explicit_local_timeout_and_keeps_receipt(self):
+        self.pending = True
+
+        def partial(*args):
+            data = report(*args)
+            data["coverage"].update(ok=11, error=1)
+            return data
+
+        self.services.business.report.side_effect = partial
+        with (
+            patch.object(olostep, "_request", self._slow_google),
+            patch.object(cloud, "MAX_POLLS", 3),
+        ):
+            for _ in range(2):
+                self.now = self.tick()["cloud_poll_at"]
+            row = self.tick()
+        self.assertEqual(row["status"], "partial")
+        self.assertTrue(row["cloud_collection_closed"])
+        self.assertEqual(row["batches"]["google_ai_overviews:1"]["id"], "receipt2")
+        self.assertEqual(row["batches"]["google_ai_overviews:1"]["state"], "submitted")
+        self.assertEqual(
+            [a.get("error_code") for a in row["answers"] if a["status"] == "error"],
+            ["collection_timeout"],
+        )
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(len(self.retrieved), 11)
+
     def test_transient_get_is_bounded(self):
         def timeout(path):
             if path.endswith("receipt2"):

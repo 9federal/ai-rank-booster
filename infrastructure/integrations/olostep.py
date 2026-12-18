@@ -237,7 +237,14 @@ def _check_url(value: str, provider: str, question: str, *, endpoint=None) -> No
 
 
 def _load_items(
-    api_key, provider, batch_id, expected, before_request, *, endpoint=None
+    api_key,
+    provider,
+    batch_id,
+    expected,
+    before_request,
+    *,
+    endpoint=None,
+    completed_only=False,
 ):
     """Bind by custom_id, never by row position, URL alone, or answer order."""
     by_id, retrieved = {}, set()
@@ -280,7 +287,7 @@ def _load_items(
                 break
             if not rows or type(cursor) is not int or cursor < 0:
                 raise ProviderPaused("invalid_response")
-        if len(by_id) == len(expected):
+        if completed_only or len(by_id) == len(expected):
             return by_id
     raise ProviderPaused("batch_mismatch")
 
@@ -359,7 +366,9 @@ def _saved_results(saved_answers, expected, retrieved, status):
             raise ProviderPaused("batch_mismatch") from None
         # A failed item has no retrieve_id. A changed provider disposition
         # cannot safely be combined with the previously committed observation.
-        if retrieved.get(key) is None:
+        # An in-progress listing may omit a previously committed result.
+        # Missing rows have no final disposition until the batch terminates.
+        if status != "in_progress" and retrieved.get(key) is None:
             if answer != _failure(attempt, status):
                 raise ProviderPaused("batch_mismatch")
         elif answer.get("error_code") in ("batch_failed", "item_failed"):
@@ -377,11 +386,14 @@ def collect(
     on_answer: Callable[[dict], None] | None = None,
     before_request: Guard = None,
     saved_answers: tuple[dict, ...] = (),
+    allow_partial: bool = False,
 ) -> list[dict] | None:
     """One read-only check. The callback receives only newly collected results.
 
     Pass all original items and only answers stored for this receipt. Return
     the complete ordered result, including saved answers, or None if pending.
+    Explicitly enable allow_partial to checkpoint completed results while
+    waiting. Pending lists never establish a failure or complete the batch.
     """
     expected = _prepare(provider, items)
     info = _request(
@@ -395,13 +407,21 @@ def collect(
     ):
         raise ProviderPaused("batch_mismatch")
     status = info.get("status")
-    if status == "in_progress":
+    pending = status == "in_progress"
+    if pending and allow_partial is not True:
         return None
-    if status not in ("completed", "failed"):
+    if status not in ("completed", "failed", "in_progress"):
         raise ProviderPaused("invalid_response")
     retrieved = {}
-    if status == "completed":
-        retrieved = _load_items(api_key, provider, batch_id, expected, before_request)
+    if status == "completed" or pending:
+        retrieved = _load_items(
+            api_key,
+            provider,
+            batch_id,
+            expected,
+            before_request,
+            completed_only=pending,
+        )
     saved = _saved_results(saved_answers, expected, retrieved, status)
     answers = []
     for key, (attempt, question) in expected.items():
@@ -410,6 +430,8 @@ def collect(
             continue
         rid = retrieved.get(key)
         if rid is None:
+            if pending:
+                continue
             answer = _failure(attempt, status)
         else:
             item = _request(
@@ -423,10 +445,14 @@ def collect(
             try:
                 answer = normalize_answer(attempt, _parse(attempt, question, data))
             except ValueError:
+                if pending:
+                    continue
                 answer = normalize_answer(
                     attempt, {"status": "error", "error_code": "invalid_answer"}
                 )
+            if pending and answer["status"] == "error":
+                continue
         if on_answer is not None:
             on_answer(answer)
         answers.append(answer)
-    return answers
+    return None if pending else answers

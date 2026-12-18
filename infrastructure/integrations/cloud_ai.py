@@ -80,7 +80,12 @@ def _format(payload):
         }
     elif set(payload) == {"company", "offers", "jobs"} and len(payload["jobs"]) == 1:
         schema = Prompts.model_json_schema()
-        fields = schema["$defs"]["Prompt"]["properties"]
+        prompt = schema["$defs"]["Prompt"]
+        fields = prompt["properties"]
+        fields["language"] = {"type": "string"}
+        if language := payload["company"].get("language"):
+            fields["language"]["enum"] = [language]
+        prompt["required"] = list(fields)
         for key in ("offer_id", "job_id"):
             fields[key] = {"type": "string", "enum": [payload["jobs"][0][key]]}
         schema["properties"]["prompts"].update(minItems=6, maxItems=6)

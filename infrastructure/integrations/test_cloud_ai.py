@@ -167,11 +167,13 @@ class CloudAnalysisTest(unittest.TestCase):
 
     def test_six_prompts_schema_binds_both_ids(self):
         job = {"offer_id": "o5", "job_id": "j7"}
-        payload = {"company": {}, "offers": [], "jobs": [job]}
+        payload = {"company": {"language": "de"}, "offers": [], "jobs": [job]}
         schema = self.schema_for(payload, "Prompts")
         prompts = schema["properties"]["prompts"]
         self.assertEqual((prompts["minItems"], prompts["maxItems"]), (6, 6))
         fields = schema["$defs"]["Prompt"]["properties"]
+        self.assertEqual(fields["language"], {"type": "string", "enum": ["de"]})
+        self.assertEqual(set(schema["$defs"]["Prompt"]["required"]), set(fields))
         for key, value in job.items():
             self.assertEqual(fields[key], {"type": "string", "enum": [value]})
         payload["jobs"].append({"offer_id": "o5", "job_id": "j8"})

@@ -318,6 +318,11 @@ class Audit:
                     on_answer=lambda a: self._record(a, "olostep"),
                     before_request=self._guard_batch,
                     **({"saved_answers": saved} if saved else {}),
+                    **(
+                        {"allow_partial": True}
+                        if self.services.cloud and job.get("partial")
+                        else {}
+                    ),
                 )
             except ProviderPaused as exc:
                 blocked(exc.code)
