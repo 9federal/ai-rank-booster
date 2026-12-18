@@ -1,79 +1,73 @@
 # GeoLab · AI Rank Booster
 
-Would an AI assistant recommend your business to a buyer who never mentions
-your brand? GeoLab compares recommendations, shows the answers behind them
-and suggests a change to your website.
+**AI cited your website and recommended your competitor. What should you change?**
 
-## Try it in a minute
+Give GeoLab a link to your service page. See who AI recommends when buyers describe what they need without naming your brand. Each suggested page edit links to the answers that prompted it.
 
-**No installation.** Download the project with **Code → Download ZIP**,
-extract it and double-click [infrastructure/demo.html](infrastructure/demo.html).
-Open the file in a recent browser. GitHub's file viewer shows the source.
-This English walkthrough contains two saved, fictional runs and works offline.
+**[Open GeoLab](https://geolab-judge.onrender.com/)** · [Explore the example report](https://geolab-judge.onrender.com/demo) · [Run locally](#run-locally)
 
-1. Choose **After 6 pm**. Two of four usable answers recommend Kursraum, a
-   beginner AI workshop in Vienna. One request timed out and one returned
-   no AI overview. Both are excluded from the rate.
-2. Select **See the suggested change**, then **Answer a2** and its source.
-   Check the start time on the workshop page. The alternative lists 7 pm.
-3. Choose **€25 or less**. The same workshop now appears in all four
-   recommendations. Check what the €25 price leaves unclear.
+## Would you change the price or the page?
 
-## Run the workflow locally
+Imagine you run Kursraum, a €25 AI workshop in Vienna. A beginner wants a class after 6 pm. In our [fictional example](infrastructure/api/sample.py), the assistant cites your page and recommends a €30 alternative.
 
-From the repository root on macOS or Linux, run this command with `uv`.
-The first run downloads Python and dependencies as needed.
+> I recommend Abendwerk because it starts at 7 pm. Kursraum does not list a start time.
 
-```sh
-uv run --python 3.13 --with-requirements infrastructure/deployment/requirements.txt -m infrastructure.deployment
-```
+Your page says “evening.” Someone finishing work at six can’t tell if they’ll make it. Before offering a discount, **confirm the start time and put it next to the booking button.**
 
-With Python 3.13 and pip, you can also run
+What if the buyer cares about price instead? Both workshop pages stay the same.
 
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r infrastructure/deployment/requirements.txt
-.venv/bin/python -m infrastructure.deployment
-```
+| What the buyer needs | Kursraum recommended | Abendwerk recommended |
+| --- | ---: | ---: |
+| [A class after 6 pm](https://geolab-judge.onrender.com/demo) | 2 of 4 answers | 3 of 4 answers |
+| [A class for €25 or less](https://geolab-judge.onrender.com/demo?scenario=budget) | 4 of 4 answers | 0 of 4 answers |
 
-Open **[the English demo](http://127.0.0.1:8766/demo)**. No login, API keys,
-model session, database service or environment variables are required.
-**Run demo again** repeats both scenarios in fresh in-memory databases.
-Stop the server with Ctrl+C. If the port is busy, prefix the start command
-with `PORT=8767` and follow the printed demo URL.
+**Three mentions. Two citations. Zero recommendations.** That’s Abendwerk in the [budget example](infrastructure/api/sample_budget.py). One answer cites its €30 price to rule it out.
 
-## What runs
+Open **Page edits → 2 answers** in the evening report. Both **ChatGPT · a2** and **Grok · a3** flag the missing time. Only one recommends Kursraum.
 
-- Each visit to `/demo` runs the [worker](infrastructure/api/runner.py),
-  schedules six attempts per question, records outcomes in SQLite, validates
-  the data and renders the report. Switching the buyer condition displays
-  the other result from that run.
-- [Time](infrastructure/api/sample.py) and [budget](infrastructure/api/sample_budget.py)
-  use fictional pages, answers and analysis. Service labels identify simulated
-  results. The percentages illustrate these examples only.
-- The [operator console](http://127.0.0.1:8766/) requires a private local key.
-  Use `GEOLAB_FETCH=1` for public HTTPS page reads. Model calls and provider
-  dispatch are off by default. See the [operator guide](infrastructure/README.md)
-  for setup. Keep `runs/` private.
-- The [integrated workflow](infrastructure/api/test_integrated.py) connects URL
-  intake, page extraction, offer selection, buyer jobs, question generation,
-  survey scheduling, answer storage, competitor extraction and evidence-backed
-  price comparison. The operator confirms external dispatch. Grok and Olostep
-  have separate limits. The [judge profile](infrastructure/deployment/cloud.md)
-  runs a fixed six-question pilot with its own budget.
+*Each example simulates six attempts. A timeout and a missing AI overview leave four usable answers. An answer can recommend both workshops.*
 
-## Verify the result
+## Audit your website
 
-After the pip setup, run the tests and validate a fresh example without credentials.
+When live audits are enabled, [open GeoLab](https://geolab-judge.onrender.com/), paste a public HTTPS URL without query parameters and select **Analyze Website**. Choose one offer if prompted. View the report in the same browser session.
+
+1. **Ask like a buyer.** GeoLab uses Ivan Zamesin’s [Advanced Jobs to Be Done](business_logic/jtbd_analysis/SKILL.md) to infer what the buyer needs. It [writes six questions](business_logic/prompt_generation/SKILL.md) in the local language and sends each to **ChatGPT Search** and **Google AI Overviews** via Olostep. That makes **12 attempts**.
+2. **Find the competition.** Each service receives only the question, with no brand names or shortlist. GeoLab [finds competing brands](business_logic/competitor_extraction/) in the answers and [checks prices and terms](business_logic/features_and_pricing/) on the pages they cite.
+3. **Decide what to edit.** Compare mentions, citations, recommendations and first picks. Open **Answers** to inspect the wording. **Page edits** shows up to three [suggestions backed by quotes](business_logic/report_content/), or none if the evidence is insufficient.
+
+[Live audits](infrastructure/deployment/cloud.md) use provider credits and send page text and answers to OpenRouter. The generated questions test specific scenarios. They don’t measure search demand.
+
+### Why start without a competitor list?
+
+In an earlier test of a Vienna meeting room, we used Codex CLI to ask two questions in German. We ran each question twice. **Five of the six competing offers** in those answers were missing from our original shortlist.
+
+## Run locally
+
+On macOS or Linux, install [uv](https://docs.astral.sh/uv/) and run this command from the repository root.
 
 ```sh
-.venv/bin/python -m unittest discover -s . -q
-.venv/bin/python -m infrastructure.api.check_contract --example |
-  .venv/bin/python -m infrastructure.api.check_contract --input -
+GEOLAB_FETCH=1 uv run --python 3.13 --with-requirements infrastructure/deployment/requirements.txt -m infrastructure.deployment
 ```
 
-Expect `OK (GeoLab v1)`. The suite also regenerates the English demo in
-memory and checks it against the committed file. See [deployment and tests](infrastructure/deployment/)
-for optional Chromium and PostgreSQL checks.
+Open the [operator console](http://127.0.0.1:8766), sign in with the private key in `runs/operator.key` and choose **Quick**. This command enables public page reads. Other steps require manual input or [configured providers](infrastructure/README.md#connect-the-business-module).
+
+**[Grok](infrastructure/integrations/grok.md)** is an optional local survey provider. GeoLab sends each buyer question to Grok in a fresh request with web search, then checks inline citations against the answer.
+
+<details>
+<summary>Offline demo, tests and data validation</summary>
+
+Download the repository with **Code → Download ZIP**, extract it and open `infrastructure/demo.html` in a browser. Both examples work without API keys. The [local demo](http://127.0.0.1:8766/demo) also runs the scheduler and saves the answers in memory.
+
+```sh
+uv run --python 3.13 --with-requirements infrastructure/deployment/requirements.txt -m unittest discover -s . -q
+uv run --python 3.13 --with-requirements infrastructure/deployment/requirements.txt -m infrastructure.api.check_contract --example |
+  uv run --python 3.13 --with-requirements infrastructure/deployment/requirements.txt -m infrastructure.api.check_contract --input -
+```
+
+Expect `OK (GeoLab v1)`. The [demo tests](infrastructure/deployment/test_demo.py) also regenerate the offline report and check both sets of counts.
+
+[Operator guide](infrastructure/README.md) · [End-to-end test](infrastructure/api/test_integrated.py)
+
+</details>
 
 [Architecture and data contracts](docs/architecture.md) · [Stage ownership](docs/architecture.md#stage-ownership) · [Worked example](docs/architecture.md#worked-example)
