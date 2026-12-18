@@ -446,28 +446,30 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(self.store.usage()["analysis"], 3)
 
     def test_team_bridge_recovers_after_each_of_five_analysis_responses(self):
+        import business_logic
+
         def rivals(offer, answers, generate):
             return generate("Rivals", {"offer": offer, "answers": answers})["items"]
 
         self.judge()
         self.services = replace(
-            self.services, business=Team(SimpleNamespace(competitors=rivals))
+            self.services, business=Team(SimpleNamespace(competitors=rivals, report=business_logic.report))
         )
         final = report({"offer": self.offers["company"]}, [], [], [], None)
-        final["actions"] = [
-            {
-                "observation": "The answer names nearby venues.",
-                "target_url": sample.URL,
-                "action": "State the location clearly.",
-                "answer_ids": ["a1"],
-            }
-        ]
+        labels = {
+            "classifications": {
+                f"a{i}": {"first": None, "also_recommended": []}
+                for i in range(1, 13)
+            },
+            "comparison": {},
+            "actions": [],
+        }
         self.services.generate.side_effect = [
             self.offers,
             self.jobs,
             self.prompts,
             {"items": []},
-            final,
+            labels,
         ]
         save = cloud._CloudAudit.save
 

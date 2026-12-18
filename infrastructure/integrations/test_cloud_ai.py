@@ -200,22 +200,24 @@ class CloudAnalysisTest(unittest.TestCase):
             },
         )
 
-    def test_report_schema_requires_one_to_three_actions(self):
+    def test_report_schema_requires_labels_and_evidence_instead_of_totals(self):
         schema = self.schema_for(
             {
-                "coverage": {},
-                "client": {},
-                "answers": [],
+                "coverage": {"ok": 1},
+                "client": {"brand": "Studio"},
+                "aliases": [],
+                "answers": [{"id": "a1", "text": "Studio"}],
                 "competitors": [],
                 "pages": {},
             },
-            "Report",
+            "AnswerReport",
         )
         self.assertEqual(
-            set(schema["properties"]), {"coverage", "metrics", "comparison", "actions"}
+            set(schema["properties"]), {"classifications", "comparison", "actions"}
         )
         actions = schema["properties"]["actions"]
-        self.assertEqual((actions["minItems"], actions["maxItems"]), (1, 3))
+        self.assertEqual((actions["minItems"], actions["maxItems"]), (0, 3))
+        self.assertIn("evidence", actions["items"]["required"])
 
     def test_scheduling_check_requires_five_and_never_prompts(self):
         self.http.getresponse.side_effect = [

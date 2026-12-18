@@ -114,19 +114,36 @@ def comparison(
                 raise ValueError("analysis_input_limit")
             evidence = _facts(generate(_TASK, payload), sources)
 
-        values = {"features": [], "price": [], "terms": []}
-        for fact in evidence:
-            values[fact["field"]].append(fact["value"])
-        terms = "\n".join(values["terms"])
-        if len(values["price"]) > 1 or len(terms) > 4000:
-            raise ValueError("invalid_comparison_summary")
-        rows.append(
-            {
-                "competitor_id": cid,
-                "features": values["features"] or None,
-                "price": values["price"][0] if values["price"] else None,
-                "terms": terms or None,
-                "evidence": evidence,
-            }
-        )
+        rows.append(_summary(cid, evidence))
     return rows
+
+
+def _summary(cid: str, evidence: list[dict]) -> dict:
+    values = {"features": [], "price": [], "terms": []}
+    for fact in evidence:
+        values[fact["field"]].append(fact["value"])
+    terms = "\n".join(values["terms"])
+    if len(values["price"]) > 1 or len(terms) > 4000:
+        raise ValueError("invalid_comparison_summary")
+    return {
+        "competitor_id": cid,
+        "features": values["features"] or None,
+        "price": values["price"][0] if values["price"] else None,
+        "terms": terms or None,
+        "evidence": evidence,
+    }
+
+
+def page_comparison(competitor: dict, text: str, items: list) -> dict:
+    """The joint cloud analysis receives one page per competitor."""
+    if not isinstance(items, list) or any(
+        not isinstance(item, dict) or set(item) != {"field", "value", "quote"}
+        for item in items
+    ):
+        raise ValueError("invalid_comparison_fact")
+    sources = [{"url": competitor["url"], "text": text}] if text else []
+    raw = {"items": [dict(item, page_index=0) for item in items]}
+    evidence = _facts(raw, sources)
+    if len(evidence) != len(items):
+        raise ValueError("duplicate_comparison_fact")
+    return _summary(competitor["id"], evidence)

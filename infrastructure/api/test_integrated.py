@@ -52,13 +52,15 @@ class IntegratedAudit(ApiCase):
                                "quote": "€30 per session.", "page_index": 0}]}
         self.assertEqual(data["comparison"][0]["price"], "€30 per session")
         return {
-            "coverage": data["coverage"], "comparison": [],
-            "metrics": [{"brand": brand, "mentioned": n, "recommended": n,
-                         "first": n, "cited": n}
-                        for brand, n in (("Kursraum", 0), ("Abendwerk", 1))],
-            "actions": [{"observation": "Abendwerk was recommended.",
-                         "target_url": sample.URL, "action": "State opening hours.",
-                         "answer_ids": ["a1"]}],
+            "classifications": {
+                a["id"]: {"first": "c1" if a["id"] == "a1" else None, "also_recommended": []}
+                for a in data["answers"]
+            },
+            "comparison": {},
+            "actions": [{
+                "action": "State opening hours.",
+                "evidence": [{"answer_id": "a1", "quote": "I recommend Abendwerk.", "fact_index": 0}],
+            }],
         }
 
     def test_select_second_offer_survey_compare_and_export(self):
@@ -99,6 +101,12 @@ class IntegratedAudit(ApiCase):
         self.assertEqual(row["competitors"][0]["answer_ids"], ["a1"])
         self.assertEqual(row["comparison"][0]["evidence"][0]["url"], sample.RIVAL)
         self.assertEqual(validate_audit(row)["report"]["comparison"], row["comparison"])
+        self.assertEqual(row["report"]["metrics"][1], {
+            "brand": "Abendwerk", "mentioned": 1, "recommended": 1, "first": 1, "cited": 1,
+        })
+        self.assertEqual(row["report_evidence"]["Abendwerk"]["first"], ["a1"])
+        self.assertIn("€30 per session.", row["report"]["actions"][0]["observation"])
+        self.assertNotIn("report_evidence", row["report"])
         self.assertEqual(self.generate.call_count, 6)
         self.assertEqual(self.fetch.call_count, 2)
         self.assertFalse(self.worker.run_once())

@@ -99,8 +99,35 @@ def supervise(judges, closing_event):
                 locked = True
             if judges.services.olostep_enabled(read_only=True):
                 uid = judges.active()
-                if uid:
-                    worker.run_once(uid)
+                if uid and worker.run_once(uid):
+                    row = judges.store.get(uid)
+                    if (
+                        row["status"] in {"paused", "failed"}
+                        and row.get("error_code") != "cloud_poll"
+                    ):
+                        code = row.get("error_code")
+                        # Do not log URLs, provider text, IDs, keys or exceptions.
+                        reason = (
+                            code
+                            if code
+                            in {
+                                "analysis_unavailable",
+                                "page_unavailable",
+                                "operation_unknown",
+                                "submission_unknown",
+                                "collection_timeout",
+                                "invalid_stage_data",
+                                "no_usable_answers",
+                                "stage_failed",
+                                "live_stopped",
+                                "credits_unavailable",
+                                "insufficient_credits",
+                            }
+                            else "unavailable"
+                        )
+                        logging.getLogger(__name__).warning(
+                            "Judge stopped at stage %s (%s)", row["stage"], reason
+                        )
         except (RuntimeError, ConnectionError, sqlite3.Error, psycopg.Error) as exc:
             # Store reconnection must reacquire its advisory lock. No HTTP replay.
             logging.getLogger(__name__).warning(

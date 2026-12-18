@@ -6,27 +6,29 @@
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
   <title>Does AI recommend your business? · GeoLab</title>
+  <link rel="stylesheet" href="/flow2/font.css">
+  <link rel="stylesheet" href="/flow2/flow.css">
+  <script defer src="/flow2/icons.js"></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='judge.css') }}">
   <script defer src="{{ url_for('static', filename='judge.js') }}"></script>
 </head>
-<body>
-  <header>
-    <div class="brand">{% include "geolab-mark.html" %}GeoLab</div>
-    <div class="demo">
-      <span>Fictional example</span>
+<body class="landing">
+  <header class="mast">
+    <div class="wrap bar">
+      <div class="wordmark">GeoLab <span>Flow 2</span></div>
       <a href="/demo" target="_blank" rel="noopener noreferrer" aria-describedby="demo-hint">
         Explore Demo
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M7 17 18 6M7 6h11v11"/>
         </svg>
       </a>
-      <span id="demo-hint" class="sr-only">Opens a fictional report in a new tab.</span>
+      <span id="demo-hint" class="sr">Opens a fictional report in a new tab.</span>
     </div>
   </header>
-  <main>
+  <main class="wrap">
     <section id="start" aria-labelledby="headline">
       <h1 id="headline">Does AI recommend your business?</h1>
-      <p class="lead">We ask ChatGPT Search and Google AI Overviews six buyer questions. See who they recommend and what to change on your site.</p>
+      <p class="lead">See which brands ChatGPT Search and Google AI Overviews recommend across six buyer questions, then get suggested edits for your page.</p>
       <form id="website" novalidate>
         <label for="url">Website URL</label>
         <div class="entry">
@@ -43,14 +45,15 @@
         <p id="start-error" class="error" role="alert" hidden></p>
         <p id="hint">Use a public HTTPS page. Remove query parameters and avoid personal data.
           GeoLab sends page text and AI answers to OpenRouter and buyer questions to Olostep.</p>
-        <noscript>Enable JavaScript for a live audit, or explore the saved demo above.</noscript>
+        <noscript>Enable JavaScript to run an audit or explore the demo.</noscript>
       </form>
     </section>
 
     <section id="audit" aria-labelledby="audit-title" hidden>
       <h1 id="audit-title" tabindex="-1">Analyzing your website</h1>
       <p id="site"></p>
-      <p id="current-stage" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+      <p id="current-stage" class="sr" aria-live="polite" aria-atomic="true"></p>
+      <div class="sheet progress">
       <ol id="stages">
         {% for id, title in [
           ('reading', 'Reading your website'),
@@ -66,10 +69,15 @@
           </span>
           <span class="stage-label">{{ title }}</span>
           {% if id == 'collecting' %}<span id="responses" hidden></span>{% endif %}
-          <span class="state sr-only"></span>
+          <span class="state sr"></span>
         </li>
         {% endfor %}
       </ol>
+      <div id="meter">
+        <div id="lights" aria-hidden="true">{% for i in range(12) %}<i></i>{% endfor %}</div>
+        <p id="dial-caption" hidden></p>
+      </div>
+      </div>
       <div id="offers" hidden></div>
       <p id="status" role="status" aria-atomic="true"></p>
       <div id="recovery" hidden>
@@ -79,85 +87,42 @@
       </div>
     </section>
 
-    <figure aria-hidden="true">
-      <svg class="instrument" viewBox="0 0 560 540" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="top" x1="0" x2=".7" y1="0" y2="1">
-            <stop stop-color="#fcfffe"/><stop offset="1" stop-color="#cef0e5"/>
-          </linearGradient>
-          <linearGradient id="edge">
-            <stop stop-color="#7dcdb6"/><stop offset=".48" stop-color="#c5efdd"/>
-            <stop offset=".53" stop-color="#70bfa8"/><stop offset="1" stop-color="#419d8a"/>
-          </linearGradient>
-          <linearGradient id="middle" x1="0" x2="1" y1="0" y2="1">
-            <stop stop-color="#a9edd3"/><stop offset="1" stop-color="#10a78f"/>
-          </linearGradient>
-          <linearGradient id="base">
-            <stop stop-color="#00665b"/><stop offset=".5" stop-color="#078376"/><stop offset="1" stop-color="#004e48"/>
-          </linearGradient>
-          <radialGradient id="shade">
-            <stop stop-color="#075348" stop-opacity=".22"/><stop offset="1" stop-color="#075348" stop-opacity="0"/>
-          </radialGradient>
-          <pattern id="grid" width="56" height="32" patternUnits="userSpaceOnUse">
-            <path d="M0 0 56 32M56 0 0 32" stroke="#268c7e" stroke-opacity=".25" stroke-width=".75"/>
-          </pattern>
-          <path id="plate" d="M64 203q-20-11 0-22L262 68q18-10 36 0l198 113q20 11 0 22L298 316q-18 10-36 0Z"/>
-          <path id="side" d="M54 192q0 5.5 10 11L262 316q18 10 36 0l198-113q10-5.5 10-11v10q0 5.5-10 11L298 326q-18 10-36 0L64 213q-10-5.5-10-11Z"/>
-          <g id="point">
-            <circle r="14" fill="#fff" stroke="#81bbab" stroke-width="1.5"/>
-            <circle class="light" r="9" fill="currentColor"/>
+    <figure class="sheet preview" aria-labelledby="preview-title">
+      <figcaption class="sample-heading">
+        <h2 id="preview-title">Who gets recommended?</h2>
+        <span>Fictional example</span>
+      </figcaption>
+      <div class="sample-plot">
+        <div class="sample-services">
+          <span data-service="0">ChatGPT</span>
+          <span data-service="1">Grok</span>
+          <span data-service="2">Google AI</span>
+        </div>
+        <svg viewBox="0 0 360 240" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="own"><stop stop-color="#658bff" stop-opacity=".53"/><stop offset="1" stop-color="#1744f4"/></linearGradient>
+            <linearGradient id="rival"><stop stop-color="#ffbb83" stop-opacity=".53"/><stop offset="1" stop-color="#fa6729"/></linearGradient>
+          </defs>
+          <path stroke="#d3ddec" stroke-dasharray="2 5" d="M90 0v240M180 0v240M270 0v240"/>
+          <g fill="none" opacity=".9">
+            <path stroke="url(#rival)" stroke-width="36" d="M3 49C151 49 209 171 357 171"/>
+            <path stroke="url(#rival)" stroke-width="18" d="M3 200C151 200 209 198 357 198"/>
+            <path stroke="url(#own)" stroke-width="18" d="M3 22C151 22 209 51 357 51M3 120C151 120 209 69 357 69"/>
           </g>
-        </defs>
-        <ellipse cx="280" cy="380" rx="278" ry="152" fill="url(#shade)"/>
-        <path d="M14 37 546 341M546 37 14 341M14 201 546 505M546 201 14 505" stroke="#94b7ac" stroke-dasharray="4 5"/>
-        <g transform="translate(0 164)">
-          <use href="#side" fill="#004e48"/>
-          <use href="#plate" fill="url(#base)"/>
-          <use href="#plate" fill="url(#grid)" stroke="#006d62"/>
-          <use href="#plate" transform="translate(28 19.2) scale(.9)" stroke="#a8e7d4" stroke-opacity=".62"/>
-        </g>
-        <g transform="translate(0 82)">
-          <use href="#side" fill="#189b84"/>
-          <use href="#plate" fill="url(#middle)" stroke="#118c78"/>
-          <use href="#plate" fill="url(#grid)"/>
-          <use href="#plate" transform="translate(28 19.2) scale(.9)" stroke="#edfffa" stroke-opacity=".8"/>
-        </g>
-        <g stroke="#479e8d" stroke-dasharray="4 5">
-          <path d="M54 202v154m452-154v154M280 331v154"/>
-        </g>
-        <g>
-          <use href="#side" fill="url(#edge)" stroke="#6fbaa5"/>
-          <use href="#plate" fill="url(#top)" stroke="#70b6a4" stroke-width="1.25"/>
-          <use href="#plate" fill="url(#grid)"/>
-          <use href="#plate" transform="translate(9.8 6.72) scale(.965)" stroke="white" stroke-width="2"/>
-        </g>
-        <g transform="translate(280 192) scale(1 .57143)">
-          <circle r="149" stroke="#7ab5a5" stroke-dasharray="2 7" stroke-width="5"/>
-          <circle r="128" stroke="#7eae9f" stroke-width="1.5"/>
-          <circle r="95" stroke="#7ab5a5" stroke-width="1.5"/>
-          <g id="lights">
-            <use href="#point" y="-128"/>
-            <use href="#point" x="64" y="-111"/>
-            <use href="#point" x="111" y="-64"/>
-            <use href="#point" x="128"/>
-            <use href="#point" x="111" y="64"/>
-            <use href="#point" x="64" y="111"/>
-            <use href="#point" y="128"/>
-            <use href="#point" x="-64" y="111"/>
-            <use href="#point" x="-111" y="64"/>
-            <use href="#point" x="-128"/>
-            <use href="#point" x="-111" y="-64"/>
-            <use href="#point" x="-64" y="-111"/>
+          <g fill="#243654">
+            <rect width="5" height="56" y="12" rx="2"/>
+            <rect width="5" height="20" y="110" rx="2"/>
+            <rect width="5" height="20" y="190" rx="2"/>
           </g>
-          <circle r="68" fill="#bce3d6" stroke="#5baf9c" stroke-width="2"/>
-        </g>
-        <path d="M229 164v28a51 29 0 0 0 102 0v-28Z" fill="url(#base)"/>
-        <ellipse cx="280" cy="164" rx="51" ry="29" fill="#4fc1a6" stroke="#047765"/>
-        <ellipse cx="280" cy="160" rx="47" ry="27" fill="#ecfff7" stroke="#71cfb9"/>
-        <ellipse cx="280" cy="160" rx="37" ry="21" fill="#006d62"/>
-        <ellipse cx="280" cy="160" rx="16" ry="9" fill="#c1f3df"/>
-      </svg>
-      <figcaption id="dial-caption" hidden></figcaption>
+          <rect fill="#1744f4" width="5" height="38" x="355" y="41" rx="2"/>
+          <rect fill="#fa6729" width="5" height="56" x="355" y="152" rx="2"/>
+        </svg>
+        <div class="sample-brands">
+          <div class="client">Kursraum <small>2 of 4</small><strong>50%</strong></div>
+          <div>Abendwerk <small>3 of 4</small><strong>75%</strong></div>
+        </div>
+      </div>
+      <p class="sample-note">One answer can recommend several brands. This demo includes simulated Grok answers.</p>
     </figure>
   </main>
 </body>

@@ -146,33 +146,19 @@ class JudgeTest(unittest.TestCase):
             }
         self.assertIn("Abendwerk", data["pages"]["c1"])
         return {
-            "coverage": data["coverage"],
-            "metrics": [
-                {
-                    "brand": name,
-                    "mentioned": n,
-                    "recommended": n,
-                    "first": n,
-                    "cited": n,
-                }
-                for name, n in (("Kursraum", 0), ("Abendwerk", 1))
-            ],
-            "comparison": [
-                {
-                    "competitor_id": "c1",
-                    "features": ["Beginner workshop"],
-                    "price": "€30 per session",
-                    "terms": "Book in advance",
-                }
-            ],
-            "actions": [
-                {
-                    "observation": "The answer recommends Abendwerk.",
-                    "action": "State the room capacity clearly.",
-                    "target_url": sample.URL,
-                    "answer_ids": ["a1"],
-                }
-            ],
+            "classifications": {
+                a["id"]: {"first": "c1" if a["id"] == "a1" else None, "also_recommended": []}
+                for a in data["answers"]
+            },
+            "comparison": {"c1": [
+                {"field": "features", "value": "Beginner workshop", "quote": "Beginner workshop at 7 pm."},
+                {"field": "price", "value": "€30 per session", "quote": "€30 per session."},
+                {"field": "terms", "value": "Book in advance", "quote": "Book in advance."},
+            ]},
+            "actions": [{
+                "action": "State the room capacity clearly.",
+                "evidence": [{"answer_id": "a1", "quote": "I recommend Abendwerk for your team.", "fact_index": 0}],
+            }],
         }
 
     def test_offer_selection_is_private_and_never_reruns_extraction(self):
@@ -244,9 +230,14 @@ class JudgeTest(unittest.TestCase):
         for visitor in (stranger, self.app.test_client()):
             for url in (path, report):
                 self.assertEqual(self.get(url, visitor).status_code, 404)
+        self.assertEqual(row["report_evidence"]["Abendwerk"]["recommended"], ["a1"])
+        self.assertNotIn("report_evidence", row["report"])
+        self.assertIn("Beginner workshop at 7 pm.", row["report"]["actions"][0]["observation"])
         html = self.get(report)
         self.assertEqual(html.status_code, 200, html.data[:150])
         self.assertEqual(html.headers["Cache-Control"], "no-store, private")
+        self.assertIn('"evidence": {"Abendwerk":', html.text)
+        self.assertNotIn('"report_evidence"', html.text)
         for evidence in (
             "Kursraum",
             "Abendwerk",

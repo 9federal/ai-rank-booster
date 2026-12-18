@@ -68,7 +68,6 @@ def _format(payload):
     """Constrain the built-in stage schemas at the provider and validate again locally."""
     if not isinstance(payload, dict):
         return {"type": "json_object"}
-    from infrastructure.api.contracts import Report
     from infrastructure.api.planning import Prompts, Tasks
 
     if set(payload) == {"company", "offers", "url"} and payload["offers"]:
@@ -112,8 +111,9 @@ def _format(payload):
             "properties": {"items": {"type": "array", "items": item}},
         }
     elif {"coverage", "client", "answers", "competitors", "pages"} <= payload.keys():
-        schema = Report.model_json_schema()
-        schema["properties"]["actions"].update(minItems=1, maxItems=3)
+        from business_logic.report_content import schema as report_schema
+
+        schema = report_schema(payload)
     else:
         return {"type": "json_object"}
     for record in [schema, *schema.get("$defs", {}).values()]:

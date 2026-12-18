@@ -173,6 +173,15 @@ class Audit:
                     private["competitor_candidates"] = raw
             else:
                 value = callback(*deepcopy(args), self.generate)
+                if (
+                    name == "report"
+                    and isinstance(value, dict)
+                    and "report_evidence" in value
+                ):
+                    # Preserve the v1 contract. Only the owner's Flow view uses
+                    # per-answer memberships after reconciling them with totals.
+                    value = dict(value)
+                    private["report_evidence"] = value.pop("report_evidence")
             if name == "report" and "comparison" in self.data:
                 value["comparison"] = self.data["comparison"]
             valid = handoff(name, value, self.data)

@@ -156,7 +156,15 @@ class JudgeScreenTests(unittest.TestCase):
             self.judges, "get", return_value=example() | {"audit_id": uid}
         ):
             self.page.wait_for_url(f"{ORIGIN}{AUDITS}/{uid}/report")
-            self.page.locator(".score strong").wait_for()
+            self.page.locator(".combined-plot").wait_for()
+            self.assertEqual(self.page.locator(".finding b").inner_text(), "2 of 4")
+            self.assertEqual(self.page.locator("[data-edge], [data-mode]").count(), 0)
+            self.page.get_by_role("button", name="All 2 brands").click()
+            self.page.locator("dialog .ranks").wait_for()
+            self.page.keyboard.press("Escape")
+            self.page.locator("[data-nav=edits]").first.click()
+            self.page.locator("[data-action]").first.click()
+            self.page.locator(".reader").wait_for()
 
     def test_create_progress_reload_and_report(self):
         page = self.page
@@ -169,6 +177,8 @@ class JudgeScreenTests(unittest.TestCase):
             page.locator("li.active").get_attribute("data-stage"), "collecting"
         )
         self.assertEqual(page.locator("#lights .received").count(), 8)
+        self.assertTrue(page.locator("#recovery").is_hidden())
+        self.assertTrue(page.locator(".preview").is_hidden())
         self.assertEqual(len(self.posts), 1)
         key, body = self.posts[0]
         self.assertEqual(uuid.UUID(key).version, 4)
@@ -208,6 +218,7 @@ class JudgeScreenTests(unittest.TestCase):
         self.result = progress("report", 12, status="failed", error="timeout")
         self.page.get_by_role("button", name="Check status").click()
         self.page.get_by_text("Audit stopped").wait_for()
+        self.assertTrue(self.page.locator("#open-report").is_hidden())
         self.assertEqual(len(self.posts), 1)
         self.assertGreaterEqual(self.reads, 3)
         self.page.get_by_role("button", name="Back to website entry").click()
@@ -242,8 +253,51 @@ class JudgeScreenTests(unittest.TestCase):
         with page.expect_popup() as demo:
             page.get_by_role("link", name="Explore Demo").click()
         demo.value.wait_for_url(ORIGIN + "/demo")
-        demo.value.locator(".scenario:visible .score strong").wait_for()
+        demo.value.locator(".finding b").wait_for()
+        self.assertEqual(demo.value.locator(".finding b").inner_text(), "2 of 4")
         self.assertEqual(len(self.posts), 7)
+
+    def test_flow_demo_at_both_scenarios_and_mobile_widths(self):
+        page = self.page
+        self.assertTrue(
+            page.evaluate("document.fonts.check('16px \"Instrument Sans\"')")
+        )
+        page.goto(ORIGIN + "/demo#15000")
+        self.assertEqual(page.locator("[data-mode], .replay").count(), 0)
+        self.assertEqual(page.locator(".ribbon").count(), 4)
+        self.assertIn("€30 per session", page.locator(".comparison").inner_text())
+        page.locator(".comparison .excerpt").click()
+        page.get_by_text("Fictional page excerpt").wait_for()
+        page.keyboard.press("Escape")
+        for tab in ("overview", "answers", "edits"):
+            page.locator(f"nav [data-nav={tab}]").click()
+            for width in (320, 375, 640, 768, 1024, 1440):
+                page.set_viewport_size({"width": width, "height": 780})
+                self.assertTrue(
+                    page.evaluate("document.body.scrollWidth <= innerWidth"),
+                    (tab, width),
+                )
+        page.locator("nav [data-nav=overview]").click()
+        page.locator(".ribbon").first.press("Enter")
+        page.locator(".reader").wait_for()
+        page.get_by_role("link", name="€25 budget").click()
+        page.locator(".finding b").wait_for()
+        self.assertEqual(page.locator(".finding b").inner_text(), "4 of 4")
+        self.assertEqual(self.posts, [])
+
+    def test_only_required_design_files_are_public(self):
+        for path in (
+            "/flow2/data.py",
+            "/flow2/README.md",
+            "/flow2/model.test.js",
+            "/flow2/../judge.py",
+            "/flow2/merge.py",
+            "/demo?scenario=unknown",
+        ):
+            with self.client.get(path, base_url=ORIGIN) as response:
+                self.assertEqual(response.status_code, 404, path)
+        with self.client.get("/flow2/latin.woff2", base_url=ORIGIN) as response:
+            self.assertEqual(response.data[:4], b"wOF2")
 
     def test_widths_on_form_and_during_collection(self):
         page = self.page

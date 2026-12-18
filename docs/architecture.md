@@ -35,7 +35,7 @@ The stage numbers stay stable across the two directories. Stage 9 splits page re
 | 5 · Generate six types of brand-free questions | | [Prompt generation](../business_logic/prompt_generation/) | `plan.questions` |
 | 6 · Repeat each question across providers | [AI queries](../infrastructure/ai_queries/) | | Scheduled attempts |
 | 7 · Preserve responses | [Answer storage](../infrastructure/answer_storage/) | | `answers` with citations and statuses |
-| 8 · Identify competitors | | Competitor extraction, folder pending | `competitors` with `answer_ids` |
+| 8 · Identify competitors | | [Competitor extraction](../business_logic/competitor_extraction/) | `competitors` with `answer_ids` |
 | 9 · Compare offers | [Competitor pages](../infrastructure/competitor_site_fetching/) | [Features and pricing](../business_logic/features_and_pricing/) | `pages`, `report.comparison` |
 | 11 · Interpret each answer | | [Answer analysis](../business_logic/answer_analysis/) | Mentions, recommendations, first places and citations |
 | 13 · Calculate visibility | | [Metrics](../business_logic/metrics/) | `report.coverage`, `report.metrics` |
@@ -43,6 +43,8 @@ The stage numbers stay stable across the two directories. Stage 9 splits page re
 | 14 · Deliver report | [Storage and delivery](../infrastructure/report_storage_and_delivery/) | [Report content](../business_logic/report_content/) | Saved report and optional snapshot |
 
 Only the collected answers can introduce competitors. If an answer names a competitor without a known URL, keep the name and skip the fetch. If no competitors appear, return an empty list. A competitor here means an alternative mentioned by a service. The design omits a separate suitability check (10) and a second evidence-review pass (12).
+
+The last analysis request labels each successful answer and proposes up to three page edits. Python checks the answer quotes and competitor page excerpts, then counts unique supporting answer IDs for each brand. The private Flow view uses those IDs for filtering. When no edit has sufficient evidence, the report contains an empty action list.
 
 ## Module contracts
 

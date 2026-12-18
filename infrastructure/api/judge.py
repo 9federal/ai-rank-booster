@@ -3,22 +3,34 @@
 import hmac
 import re
 import secrets
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, make_response, render_template, request
+from flask import (
+    Flask,
+    abort,
+    make_response,
+    render_template,
+    request,
+    send_from_directory,
+)
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 
 from infrastructure.database.judge import Rejected
-from infrastructure.deployment.demo import render_demo
-from infrastructure.report_storage_and_delivery import blueprint, build_snapshot
+from infrastructure.report_storage_and_delivery import blueprint
+from infrastructure.report_storage_and_delivery.prototypes.flow2.data import project
 from infrastructure.url_intake import normalize_url
 
-from .check_contract import validate_audit
+from . import sample, sample_budget
+from .check_contract import example, validate_audit
 from .planning import select_offer
 from .web import KEY, body
 
 _COOKIE = "__Host-geolab-judge"
+_DESIGN = (
+    Path(__file__).resolve().parents[1] / "report_storage_and_delivery" / "prototypes"
+)
 _LIFETIME = 7 * 86400
 _STAGES = {
     "1": "reading",
@@ -118,7 +130,7 @@ def create_judge_app(judges, origin, secret):
                 "X-Robots-Tag": "noindex, nofollow, noarchive",
                 "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
                 "Strict-Transport-Security": "max-age=31536000",
-                "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             }
         )
         return response
@@ -147,9 +159,43 @@ def create_judge_app(judges, origin, secret):
             )
         return response
 
+    @app.get("/flow2/<filename>")
+    def flow_asset(filename):
+        if filename in {"flow.css", "responsive.css", "icons.js", "model.js", "ui.js"}:
+            return send_from_directory(_DESIGN / "flow2", filename)
+        if filename in {"font.css", "latin.woff2", "OFL.txt"}:
+            return send_from_directory(_DESIGN / "fonts" / "instrument-sans", filename)
+        abort(404)
+
     @app.get("/demo")
     def demo():
-        return render_demo()
+        scenario = request.args.get("scenario", "time")
+        if scenario not in {"time", "budget"}:
+            abort(404)
+        budget = scenario == "budget"
+        audit = example(sample_budget if budget else sample)
+        # Hand-checked memberships for the two fictional fixtures only.
+        all_ok = ["a1", "a2", "a3", "a6"]
+        rival = ["a1", "a2", "a6"]
+        audit["report_evidence"] = {
+            "Kursraum": {
+                "mentioned": all_ok if budget else ["a1", "a2", "a3"],
+                "recommended": all_ok if budget else ["a1", "a3"],
+                "first": all_ok if budget else ["a3"],
+                "cited": all_ok if budget else ["a2", "a3"],
+            },
+            "Abendwerk": {
+                "mentioned": rival,
+                "recommended": [] if budget else rival,
+                "first": [] if budget else rival,
+                "cited": ["a1", "a6"],
+            },
+        }
+        sources = {p["url"]: p["text"] for p in (audit["page"], *audit["pages"])}
+        return render_template(
+            "judge_report.html",
+            snapshot=project(audit) | {"scenario": scenario, "excerpts": sources},
+        )
 
     @app.get("/healthz")
     def health():
@@ -211,8 +257,7 @@ def create_judge_app(judges, origin, secret):
         row = private_audit(uid)
         if row["status"] not in ("done", "partial"):
             abort(409)
-        snapshot = build_snapshot(row, [a["id"] for a in row["answers"]])
-        return render_template("report.html", snapshot=snapshot)
+        return render_template("judge_report.html", snapshot=project(row))
 
     @app.post("/internal/stop")
     def stop():

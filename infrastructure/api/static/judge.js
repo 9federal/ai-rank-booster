@@ -2,6 +2,12 @@
 
 (() => {
   const $ = id => document.getElementById(id);
+  if (typeof mark === "string") {
+    document.querySelector(".wordmark").insertAdjacentHTML("afterbegin", mark);
+    document.querySelectorAll("[data-service]").forEach(node => {
+      node.insertAdjacentHTML("afterbegin", service(Number(node.dataset.service)));
+    });
+  }
   const stages = [...$("stages").children];
   const lights = [...$("lights").children];
   const endpoint = "/judge/audits";
@@ -110,6 +116,8 @@
     if (status === "choosing" && data.id === audit.id) {
       clearTimeout(timer);
       $("stages").hidden = true;
+      $("recovery").hidden = true;
+      $("status").classList.remove("error");
       $("audit-title").textContent = "Which offer should we check?";
       $("status").textContent = "Select one offer to generate buyer questions.";
       choices.hidden = false;
