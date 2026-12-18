@@ -74,3 +74,5 @@ After the pip setup, run the tests and validate a fresh example without credenti
 Expect `OK (GeoLab v1)`. The suite also regenerates the English demo in
 memory and checks it against the committed file. See [deployment and tests](infrastructure/deployment/)
 for optional Chromium and PostgreSQL checks.
+
+[Architecture and data contracts](docs/architecture.md) · [Stage ownership](docs/architecture.md#stage-ownership) · [Worked example](docs/architecture.md#worked-example)
