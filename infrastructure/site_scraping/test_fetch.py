@@ -165,3 +165,33 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["env"], {})
         self.assertEqual(run.call_args.kwargs["timeout"], 12)
         self.assertNotIn(URL, run.call_args.args[0])
+
+    def test_selects_one_internal_link_per_topic_from_visible_html(self):
+        html = """
+        <a href="https://other.example/price">Prices</a>
+        <a href="/logout">Prices</a>
+        <a hidden href="/hidden">Preise</a>
+        <a href="/price.pdf">Preise</a>
+        <a href="/price?buy=yes">Preise</a>
+        <a href="details#rates"><b>Preise</b></a>
+        <a href="/tarife">Tarife</a>
+        <a href="/bedingungen/agb/">Mehr</a>
+        <a href="/questions">Частые вопросы</a>
+        <a href="/de/faq">FAQ</a>
+        """
+        result = self.run_page(redirect(b"/de/workshop"), reply(html.encode()))
+        self.assertEqual(result["final_url"], "https://shop.example/de/workshop")
+        self.assertEqual(
+            result["related_urls"],
+            [
+                "https://shop.example/de/details",
+                "https://shop.example/bedingungen/agb/",
+                "https://shop.example/questions",
+            ],
+        )
+
+    def test_external_base_does_not_create_internal_links(self):
+        result = self.run_page(
+            reply(b'<base href="https://other.example/"><a href="faq">FAQ</a>')
+        )
+        self.assertNotIn("related_urls", result)

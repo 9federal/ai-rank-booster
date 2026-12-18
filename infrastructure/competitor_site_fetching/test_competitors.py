@@ -59,3 +59,69 @@ class CompetitorTests(unittest.TestCase):
             fetch_competitor_pages(rivals, fetch, on_page=saved.append)
         self.assertEqual([row["competitor_id"] for row in saved], ["c1", "c2", "c3"])
         self.assertEqual(saved[2]["status"], "error")
+
+    def test_related_pages_are_one_level_cached_and_scoped(self):
+        main = "https://shop.example/workshop"
+        price = "https://shop.example/prices"
+        terms = "https://shop.example/terms"
+        faq = "https://shop.example/faq"
+        inputs = {
+            main: {
+                "url": main,
+                "text": "Workshop",
+                "status": "ok",
+                "related_urls": [price, terms, faq],
+            },
+            price: {
+                "url": price,
+                "status": "ok",
+                "text": "€25",
+                "related_urls": ["https://shop.example/deeper"],
+            },
+            terms: {
+                "url": terms,
+                "status": "error",
+                "error_code": "timeout",
+                "text": None,
+            },
+            faq: {
+                "url": faq,
+                "status": "ok",
+                "text": "Unrelated",
+                "final_url": "https://marketplace.example/faq",
+            },
+        }
+        fetch = Mock(side_effect=inputs.__getitem__)
+        pages = fetch_competitor_pages(
+            [{"id": "c1", "url": main}, {"id": "c2", "url": main}], fetch
+        )
+        self.assertEqual(
+            fetch.call_args_list, [call(main), call(price), call(terms), call(faq)]
+        )
+        self.assertEqual(fetch.call_args_list.count(call(price)), 1)
+        self.assertEqual(pages[0]["related_pages"][0]["text"], "€25")
+        self.assertNotIn("related_urls", pages[0]["related_pages"][0])
+        self.assertEqual(pages[0]["related_pages"][1]["error_code"], "timeout")
+        self.assertEqual(
+            pages[0]["related_pages"][2]["error_code"], "external_redirect"
+        )
+        self.assertNotIn("competitor_id", inputs[main])
+
+    def test_rejects_outside_links_and_propagates_page_budget(self):
+        main = "https://shop.example/room"
+        item = {
+            "url": main,
+            "status": "ok",
+            "text": "Room",
+            "related_urls": [
+                main,
+                "https://other.example/faq",
+                "https://shop.example/terms",
+            ],
+        }
+        fetch = Mock(side_effect=[item, RuntimeError("exhausted")])
+        with self.assertRaisesRegex(RuntimeError, "exhausted"):
+            fetch_competitor_pages([{"id": "c1", "url": main}], fetch)
+        self.assertEqual(
+            fetch.call_args_list, [call(main), call("https://shop.example/terms")]
+        )

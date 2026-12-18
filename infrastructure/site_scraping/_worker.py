@@ -60,7 +60,7 @@ class _PinnedHTTPS(HTTPSConnection):
             self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
-def _body(response: HTTPResponse) -> str:
+def _body(response: HTTPResponse, url: str) -> dict:
     headers = response.headers
     mime = headers.get_content_type()
     if "Content-Type" not in headers or mime not in _MIME:
@@ -94,7 +94,7 @@ def _body(response: HTTPResponse) -> str:
             raise PageError("body_too_large")
         if not decoder.eof or decoder.unused_data:
             raise PageError("invalid_response")
-    return extract(data, mime, headers.get_content_charset())
+    return extract(data, mime, headers.get_content_charset(), url)
 
 
 def _redirect(url: str, response: HTTPResponse) -> str:
@@ -107,7 +107,7 @@ def _redirect(url: str, response: HTTPResponse) -> str:
         raise PageError("invalid_redirect") from None
 
 
-def _download(url: str) -> str:
+def _download(url: str) -> dict:
     context = ssl.create_default_context(cafile=certifi.where())
     seen = set()
     for _ in range(MAX_REDIRECTS + 1):
@@ -126,13 +126,16 @@ def _download(url: str) -> str:
                     continue
                 if response.status != 200:
                     raise PageError(f"http_{response.status}")
-                return _body(response)
+                result = _body(response, url)
+                if len(seen) > 1:
+                    result["final_url"] = url
+                return result
     raise PageError("redirect_limit")
 
 
 def retrieve(url: str) -> dict:
     try:
-        text = _download(normalize_url(url))
+        result = _download(normalize_url(url))
     except PageError as exc:
         return page_error(url, str(exc))
     except TimeoutError:
@@ -145,7 +148,7 @@ def retrieve(url: str) -> dict:
         return page_error(url, "invalid_response")
     except OSError:
         return page_error(url, "network_error")
-    return {"url": url, "status": "ok", "text": text}
+    return {"url": url, "status": "ok", **result}
 
 
 if __name__ == "__main__":

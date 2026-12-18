@@ -3,10 +3,24 @@
 import codecs
 import re
 from html.parser import HTMLParser
+from urllib.parse import unquote, urljoin, urlsplit
+
+from infrastructure.url_intake import normalize_url
 
 from . import PageError
 
 MAX_TEXT = 16_000
+_TOPICS = (
+    re.compile(
+        r"\b(?:prices?|pricing|rates?|tariffs?|preise?|preisliste|tarife?|цены|тарифы|прайс)\b"
+    ),
+    re.compile(
+        r"\b(?:terms|conditions|agb|konditionen|buchungsbedingungen|условия|правила)\b"
+    ),
+    re.compile(
+        r"\b(?:faqs?|frequently asked questions|häufige fragen|частые вопросы|вопросы и ответы)\b"
+    ),
+)
 _META = re.compile(
     rb"""<meta\b[^>]*?\bcharset\s*=\s*['"]?\s*([\w.-]+)""", re.IGNORECASE
 )
@@ -71,8 +85,13 @@ _VOID = {
 
 
 class _HTML(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, url: str) -> None:
         super().__init__()
+        self.url = url
+        self.base = url
+        self.related: dict[int, str] = {}
+        self.href = None
+        self.label: list[str] = []
         self.title = []
         self.body = []
         self.in_title = False
@@ -86,6 +105,8 @@ class _HTML(HTMLParser):
             return
         if tag in _BREAKS or tag in {"br", "hr"}:
             self.body.append("\n")
+        if tag == "base" and (base := dict(attrs).get("href")):
+            self.base = urljoin(self.url, base)
         if tag in _VOID:
             return
         attr = dict(attrs)
@@ -99,6 +120,36 @@ class _HTML(HTMLParser):
             self.depth = 1
         elif tag == "title":
             self.in_title = True
+        elif tag == "a":
+            self.href = attr.get("href")
+            self.label = [attr.get("aria-label") or ""]
+
+    def _record_link(self, href: str) -> None:
+        if len(self.related) == len(_TOPICS) or href.startswith("#"):
+            return
+        try:
+            target = normalize_url(urljoin(self.base, href))
+        except ValueError:
+            return
+        parts, source = urlsplit(target), urlsplit(self.url)
+        path = unquote(parts.path).casefold().rstrip("/")
+        if (
+            parts.netloc != source.netloc
+            or parts.query
+            or not path
+            or parts.path.rstrip("/") == source.path.rstrip("/")
+            or re.search(
+                r"\.(?!html?$|php$)[^/]+$|/(?:logout|login|cart|checkout|admin|account|delete)(?:/|$)",
+                path,
+            )
+        ):
+            return
+        label = " ".join("".join(self.label).casefold().split())
+        slug = path.rsplit("/", 1)[-1].replace("_", " ")
+        for index, pattern in enumerate(_TOPICS):
+            if pattern.search(slug) or pattern.fullmatch(label):
+                self.related.setdefault(index, target)
+                return
 
     def handle_endtag(self, tag):
         if self.skip:
@@ -106,6 +157,9 @@ class _HTML(HTMLParser):
                 self.depth -= 1
                 if self.depth == 0:
                     self.skip = None
+        elif tag == "a" and self.href:
+            self._record_link(self.href)
+            self.href = None
         elif tag == "title":
             self.in_title = False
         elif tag in _BREAKS:
@@ -113,6 +167,8 @@ class _HTML(HTMLParser):
 
     def handle_data(self, data):
         if not self.skip:
+            if self.href:
+                self.label.append(data)
             target = self.title if self.in_title else self.body
             target.append(re.sub(r"\s+", " ", data))
 
@@ -143,20 +199,24 @@ def _decode(raw: bytes, html: bool, charset: str | None) -> str:
     return raw.decode(name, "replace")
 
 
-def extract(raw: bytes, content_type: str, charset: str | None) -> str:
+def extract(raw: bytes, content_type: str, charset: str | None, url: str) -> dict:
     html = content_type in {"text/html", "application/xhtml+xml"}
     text = _decode(raw, html, charset)
     if "\x00" in text:
         raise PageError("binary_content")
+    result = {}
     if html:
-        parser = _HTML()
+        parser = _HTML(url)
         parser.feed(text)
         parser.close()
         text = "".join(parser.body)
         if parser.title and text.strip():
             text = "".join(parser.title) + "\n" + text
+        if parser.related:
+            result["related_urls"] = list(dict.fromkeys(parser.related.values()))
     lines = (" ".join(line.split()) for line in text.splitlines())
     clean = "\n".join(line for line in lines if line)
     if not clean:
         raise PageError("empty_content")
-    return clean[: MAX_TEXT - 1] + "…" if len(clean) > MAX_TEXT else clean
+    result["text"] = clean[: MAX_TEXT - 1] + "…" if len(clean) > MAX_TEXT else clean
+    return result
