@@ -381,7 +381,10 @@ class Store:
                 return None
             metadata = json.loads(row["metadata"])
             if row["status"] == "queued":
-                if metadata:
+                if metadata and not (
+                    "cloud_fence" in metadata and "selected_offer" in metadata
+                    and "attempts" not in metadata and "jtbd" not in metadata
+                ):
                     return None  # Never take over a requeued operator command.
             elif "cloud_fence" not in metadata:
                 return None
@@ -560,6 +563,7 @@ class Store:
     def requeue(self, audit_id: str, *, expected="awaiting_answers", **fields) -> bool:
         if expected not in {
             "awaiting_plan",
+            "awaiting_offer",
             "awaiting_jobs",
             "awaiting_prompts",
             "awaiting_answers",

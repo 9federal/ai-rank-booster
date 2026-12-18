@@ -15,6 +15,7 @@ from infrastructure.report_storage_and_delivery import blueprint, build_snapshot
 from infrastructure.url_intake import normalize_url
 
 from .check_contract import validate_audit
+from .planning import select_offer
 from .web import KEY, body
 
 _COOKIE = "__Host-geolab-judge"
@@ -38,6 +39,14 @@ _STAGES = {
 def progress(audit):
     uid = audit["audit_id"]
     status = audit["status"]
+    if status == "paused" and audit.get("error_code") == "awaiting_offer":
+        return {
+            "id": uid, "status": "choosing", "stage": "product",
+            "offers": [
+                {"id": o["offer_id"], "name": o["name"] or o["category"] or o["offer_id"]}
+                for o in audit["extraction"]["offers"]
+            ],
+        }
     if status in {"partial", "done"}:
         status = "done"
     elif status == "paused":
@@ -178,6 +187,24 @@ def create_judge_app(judges, origin, secret):
     @app.get("/judge/audits/<uid>")
     def status(uid):
         return progress(private_audit(uid))
+
+    @app.post("/judge/audits/<uid>/offer")
+    def choose_offer(uid):
+        if request.headers.get("Origin") != origin:
+            abort(403)
+        row = private_audit(uid)
+        if row.get("error_code") != "awaiting_offer":
+            abort(409)
+        data = body("offer_id")
+        try:
+            choice = select_offer(row, data.get("offer_id"))
+        except ValueError:
+            abort(422)
+        try:
+            judges.choose(visitor(), uid, choice)
+        except Rejected as exc:
+            return {"error": str(exc)}, 409
+        return progress(private_audit(uid)), 202
 
     @app.get("/judge/audits/<uid>/report")
     def report(uid):

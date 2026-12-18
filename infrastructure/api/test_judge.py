@@ -124,6 +124,8 @@ class JudgeTest(unittest.TestCase):
     def analysis(self, task, data):
         offers, jobs, prompts = outputs()
         if "page_text" in data:
+            if not getattr(self, "multiple", False):
+                offers["offers"] = offers["offers"][:1]
             return offers
         if "offers" in data:
             self.assertEqual(len(data["offers"]), 1)
@@ -172,6 +174,32 @@ class JudgeTest(unittest.TestCase):
                 }
             ],
         }
+
+    def test_offer_selection_is_private_and_never_reruns_extraction(self):
+        self.multiple = True
+        uid = self.admit()
+        path = f"{AUDITS}/{uid}"
+        self.assertEqual(self.run_job(uid)["error_code"], "awaiting_offer")
+        self.assertIsNone(self.judges.active())
+        self.assertEqual(self.get(path).json["offers"], [
+            {"id": "o1", "name": "Delphi"}, {"id": "o2", "name": "Venus"}
+        ])
+        self.submit.assert_not_called()
+        def choose(oid, client=None, origin=ORIGIN):
+            return (client or self.client).post(
+                path + "/offer", json={"offer_id": oid},
+                headers={"Origin": origin}, base_url=ORIGIN,
+            )
+        self.assertEqual(choose("o1", self.visitor()).status_code, 404)
+        self.assertEqual(choose("o1", origin="https://other.example").status_code, 403)
+        self.assertEqual(choose("bad").status_code, 422)
+        self.assertEqual(choose("o1").status_code, 202)
+        self.assertEqual(choose("o2").status_code, 409)
+        row = self.run_job(uid)
+        self.assertEqual(row["status"], "done", row.get("error_code"))
+        self.assertEqual(row["plan"]["offer"]["product"], "Delphi")
+        self.assertEqual(self.services.generate.call_count, 5)
+        self.assertEqual(self.submit.call_count, 2)
 
     def test_https_to_private_report_and_authenticated_v1_backup(self):
         uid = self.admit()

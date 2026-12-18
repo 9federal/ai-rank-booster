@@ -3,7 +3,7 @@
 from infrastructure import rate_limits
 from infrastructure.ai_queries.cloud import CONFIG, COST
 
-from . import _digest, _get
+from . import _digest, _get, _patch
 
 _ACTIVE = """SELECT a.audit_id FROM geolab_audits a JOIN geolab_judges j ON j.audit_id=a.audit_id
     WHERE a.status IN ('queued','running') OR (a.status='paused' AND a.error_code='cloud_poll')"""
@@ -91,6 +91,22 @@ class Judges:
                 (_digest(owner), uid),
             ).fetchone():
                 return _get(run, uid)
+
+    def choose(self, owner, uid, selection):
+        """Re-admit only this visitor's paused audit, without creating another run."""
+        with self.store._db.transaction(write=True) as run:
+            if self._stopped(run) or run(_ACTIVE).fetchone():
+                raise Rejected("busy")
+            row = run(
+                """SELECT a.stage, a.status, a.error_code, a.metadata FROM geolab_audits a
+                   JOIN geolab_judges j ON j.audit_id = a.audit_id
+                   WHERE a.audit_id = ? AND j.owner_hash = ?
+                   AND a.status = 'paused' AND a.error_code = 'awaiting_offer'""",
+                (uid, _digest(owner)),
+            ).fetchone()
+            if not row:
+                raise Rejected("conflict")
+            _patch(run, uid, row, dict(selection, status="queued", error_code=None))
 
     def active(self):
         with self.store._db.transaction() as run:

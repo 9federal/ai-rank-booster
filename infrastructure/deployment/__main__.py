@@ -113,11 +113,16 @@ def configure(*, local):
             raise ValueError(
                 "Grok requires a local key, verified no-overage credits and expiry within two hours"
             )
+    if module == "business_logic" and use_skills and not partial_skills:
+        from infrastructure.api.team import Team
+
+        business = Team(business, comparison=business.comparison, planning_skills=skills)
     return Services(
         grok_key=grok_key,
         grok_until=grok_until,
         business=business,
         planning_skills=skills,
+        choose_offer=local,
         fetch=fetch_page if os.getenv("GEOLAB_FETCH") == "1" else None,
         generate=codex.generate if limits["analysis"] else None,
         olostep_key=key,

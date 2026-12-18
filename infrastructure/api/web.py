@@ -213,7 +213,7 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
             "authenticated": True,
             "local": local,
             "csrf": token,
-            "business_enabled": callable(getattr(services.business, "plan", None)),
+            "business_enabled": bool(services.planning_skills) or callable(getattr(services.business, "plan", None)),
             "fetch_enabled": services.fetch is not None,
             "sample_url": sample.URL,
             "live_stopped": services.halted.is_set(),
@@ -353,6 +353,8 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
         fields = ["audit_id", "plan", "answers"]
         if stage == "awaiting_report":
             fields += ["competitors", "pages"]
+            if "comparison" in row:
+                fields.append("comparison")
         else:
             row["plan"]["offer"] = planning.competitor_offer(row["plan"])
         return {key: row[key] for key in fields}
@@ -422,6 +424,14 @@ def create_app(store: Store, worker: Worker, *, secret: str, origin: str) -> Fla
 
     @app.post("/api/audits/<audit_id>/inputs/<step>")
     def inputs(audit_id, step):
+        if step == "offer":
+            payload = body("offer_id")
+            with writes:
+                row = expecting(audit_id, step)
+                fields = planning.select_offer(row, payload.get("offer_id"))
+                if not store.requeue(audit_id, expected="awaiting_offer", **fields):
+                    abort(409)
+            return accepted(audit_id)
         if step in planning.STAGES:
             payload = body("data", "run_id")
             if payload.get("run_id") != audit_id:

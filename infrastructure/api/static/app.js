@@ -559,7 +559,21 @@ function renderAudit(a) {
     const outcome = active && call.state === "sending" ? "Request in progress" : "Unconfirmed request · do not resend";
     sections.push(el("p", active ? "step" : "step problem", "Grok API · " + id + " · " + outcome));
   }
-  if (awaiting && a.error_code !== "awaiting_answers") sections.push(handoffPanel(a));
+  if (awaiting && a.error_code === "awaiting_offer") {
+    const choices = a.extraction.offers.map(offer => {
+      const title = offer.name || offer.category || offer.offer_id;
+      return button(title + " (" + offer.offer_id + ")", async () => {
+        await api(endpoint(a) + "/inputs/offer", {offer_id: offer.offer_id});
+        if (selectedId === a.audit_id) await openAudit(a.audit_id, false);
+      });
+    });
+    sections.push(el("section", "panel", el("h2", "", "Choose one offer"),
+      el("p", "", "Only this offer will be used to generate buyer questions."),
+      el("div", "row", choices)));
+  } else if (awaiting && a.error_code !== "awaiting_answers") {
+    sections.push(handoffPanel(a));
+  }
+  if (!finished && a.comparison) sections.push(offerComparison(a, a.comparison));
   if (session.local && a.attempts?.length && a.mode === "manual" && !a.imported_from
       && a.config.providers.some(p => presetProviders.includes(p))
       && (a.error_code === "awaiting_answers" || Object.keys(a.batches || {}).length)) {
@@ -608,17 +622,20 @@ function reportPanels(a) {
     });
     sections.push(el("section", "panel", el("h2", "", "What to change"), suggestions));
   }
-  if (comparison.length) {
+  if (comparison.length) sections.push(offerComparison(a, comparison));
+  return sections;
+}
+
+function offerComparison(a, comparison) {
+    if (!comparison.length) return el("p", "panel", "No competitors identified in the answers.");
     const rows = comparison.map(item => {
       const rival = a.competitors.find(r => r.id === item.competitor_id);
       return el("tr", "", el("th", {scope: "row"}, external(rival.url, rival.name)),
         el("td", "", item.features?.join(", ") || "—"), el("td", "", item.price || "—"),
         el("td", "", item.terms || "—"));
     });
-    sections.push(el("details", "panel", el("summary", "", "Competitor offers"),
-      table(["Competitor", "Features", "Price", "Terms"], rows, "rivals")));
-  }
-  return sections;
+    return el("details", {class: "panel", open: ""}, el("summary", "", "Competitor offers"),
+      table(["Competitor", "Features", "Price", "Terms"], rows, "rivals"));
 }
 
 function pagePanel(a) {

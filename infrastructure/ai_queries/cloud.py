@@ -54,7 +54,7 @@ class _CloudAudit(Audit):
         if (
             kind == "analysis"
             and "plan" not in self.data
-            and not self.services.planning_skills
+            and not getattr(self.business, "planning_skills", None)
         ):
             checkpoint["stage"] = str(3 + min(self.output_index, 2))
         super().reserve(

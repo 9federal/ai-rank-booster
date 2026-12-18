@@ -39,7 +39,10 @@ def _check_login(binary, env, cwd):
         )
     except (OSError, subprocess.SubprocessError):
         raise AnalysisUnavailable("login_unknown") from None
-    if status.returncode or status.stdout.strip() != b"Logged in using ChatGPT":
+    # CLI startup diagnostics can precede the status on the same stream.
+    lines = [line for line in status.stdout.strip().splitlines()
+             if not line.startswith(b"WARNING: ")]
+    if status.returncode or lines != [b"Logged in using ChatGPT"]:
         raise AnalysisUnavailable("login_unknown")
 
 

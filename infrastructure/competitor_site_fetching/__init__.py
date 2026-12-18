@@ -12,6 +12,7 @@ def fetch_competitor_pages(
     fetch: Callable[[str], dict],
     *,
     on_page: Callable[[dict], None] | None = None,
+    follow_related: bool = True,
 ) -> list[dict]:
     """Fetch once per canonical URL, keeping each competitor's own reference."""
     cache: dict[str, dict] = {}
@@ -38,7 +39,7 @@ def fetch_competitor_pages(
         else:
             page = read(url).copy()
             links = page.pop("related_urls", [])
-            if page["status"] == "ok" and links:
+            if follow_related and page["status"] == "ok" and links:
                 seen = {url, page.get("final_url", url)}
                 related = []
                 for link in links[:3]:

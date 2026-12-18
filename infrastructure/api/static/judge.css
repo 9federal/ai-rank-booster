@@ -176,6 +176,8 @@ li:not(:last-child)::after {
 .failed .marker { border-color: var(--error) }
 .failed .marker::before { content: ""; height: 2px; width: 10px; background: var(--error) }
 #responses { font-weight: 650; color: inherit }
+#offers:not([hidden]) { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px }
+#offers button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; height: auto }
 #status { max-width: 49ch; margin-top: 24px }
 #recovery { gap: 12px; flex-wrap: wrap; margin-top: 20px }
 @keyframes pulse { from { opacity: .42 } to { opacity: 1 } }

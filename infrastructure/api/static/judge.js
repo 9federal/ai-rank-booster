@@ -104,6 +104,41 @@
 
   function render(data) {
     const {status, stage, completed, planned, report_url: report} = data;
+    const choices = $("offers");
+    choices.replaceChildren();
+    choices.hidden = true;
+    if (status === "choosing" && data.id === audit.id) {
+      clearTimeout(timer);
+      $("stages").hidden = true;
+      $("audit-title").textContent = "Which offer should we check?";
+      $("status").textContent = "Select one offer to generate buyer questions.";
+      choices.hidden = false;
+      const path = endpoint + "/" + audit.id + "/offer";
+      for (const offer of data.offers) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = offer.name + " (" + offer.id + ")";
+        button.addEventListener("click", async () => {
+          for (const option of choices.children) option.disabled = true;
+          try {
+            const result = await request(path, {
+              method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({offer_id: offer.id})
+            });
+            if (result.response.ok) return render(result.data);
+            $("status").textContent = result.data.error === "busy"
+              ? errors.busy : "Check the audit status before selecting again.";
+          } catch {
+            $("status").textContent = "Could not confirm selection. Check the audit status.";
+          } finally {
+            for (const option of choices.children) option.disabled = false;
+          }
+          $("recovery").hidden = $("refresh").hidden = false;
+        });
+        choices.append(button);
+      }
+      return;
+    }
     const index = stages.findIndex(row => row.dataset.stage === stage);
     const done = status === "done", failed = status === "failed", queued = status === "queued";
     const reportPath = endpoint + "/" + audit.id + "/report";

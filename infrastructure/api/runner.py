@@ -70,6 +70,7 @@ class Services:
     halted: threading.Event = field(default_factory=threading.Event)
     fixture: ModuleType = sample
     cloud: bool = False
+    choose_offer: bool = False
 
     def grok_enabled(self):
         return bool(
@@ -172,6 +173,8 @@ class Audit:
                     private["competitor_candidates"] = raw
             else:
                 value = callback(*deepcopy(args), self.generate)
+            if name == "report" and "comparison" in self.data:
+                value["comparison"] = self.data["comparison"]
             valid = handoff(name, value, self.data)
             if name == "plan":
                 planning.validate_scope(valid, self.data["config"])
@@ -185,11 +188,19 @@ class Audit:
         if "plan" in self.data:
             return
         skills = self.services.planning_skills
+        if self.services.cloud:
+            skills = getattr(self.business, "planning_skills", None)
         if self.fixture or (not skills and "extraction" not in self.data):
             self.business_step("plan", "3-5", page)
             return
         while "plan" not in self.data:
             step = planning.next_step(self.data)
+            if (
+                step == "jobs"
+                and (self.services.choose_offer or self.services.cloud)
+                and len(self.data["extraction"]["offers"]) > 1
+            ):
+                raise ProviderPaused("awaiting_offer")
             self.save(stage=str(3 + planning.STAGES.index(step)))
             if (
                 self.data.get("manual_steps")
@@ -198,9 +209,15 @@ class Audit:
                 or step not in skills
             ):
                 raise ProviderPaused("awaiting_" + planning.WAITING[step])
-            result = self.generate(skills[step], planning.planning_input(self.data))
+            task = skills[step]
+            depth = self.data["config"].get("depth")
+            if step == "jobs" and depth and self.business is not None:
+                task += f"\nThis audit permits at most {max(1, depth - 1)} jobs in total."
+            result = self.generate(task, planning.planning_input(self.data))
             try:
                 fields = planning.checkpoint(self.data, step, result)
+                if self.services.cloud and step == "jobs":
+                    fields["jtbd"]["jobs"] = fields["jtbd"]["jobs"][:1]
             except ValueError as exc:
                 # Permit a manual correction at this exact checkpoint. A model
                 # response or a validation trace must never appear in the logs.
@@ -430,9 +447,20 @@ class Audit:
             def checkpoint(page):
                 self.save(pages=[*self.data["pages"], page])
 
-            fetch_competitor_pages(remaining, self.fetch, on_page=checkpoint)
+            fetch_competitor_pages(
+                remaining, self.fetch, on_page=checkpoint,
+                follow_related=not self.services.cloud,
+            )
         pages = self.data["pages"]
-        self.business_step("report", "11-14", plan, answers, rivals, pages)
+        compare = getattr(self.business, "comparison", None)
+        if callable(compare) and "comparison" not in self.data:
+            self.save(stage="9")
+            rows = compare(*deepcopy((plan, rivals, pages)), self.generate)
+            self.save(comparison=rows)
+        report_plan = plan
+        if "comparison" in self.data:
+            report_plan = {**plan, "comparison": self.data["comparison"]}
+        self.business_step("report", "11-14", report_plan, answers, rivals, pages)
         partial = (
             any(a["status"] != "ok" for a in answers)
             or any(p["status"] != "ok" for p in pages)

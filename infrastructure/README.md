@@ -121,8 +121,13 @@ memory and validates the whole export. It needs no credentials or private docs.
 ```
 
 The current [team module](../business_logic/__init__.py) exposes
-`competitors`. With local Codex configured, `GEOLAB_PLANNING_SKILLS=3-4`
-can run offer and job extraction while the operator supplies step 5 prompts.
+`competitors` and `comparison`. The integrated local workflow uses
+`GEOLAB_BUSINESS_MODULE=business_logic`, `GEOLAB_PLANNING_SKILLS=1`,
+`GEOLAB_FETCH=1` and an explicit `GEOLAB_CODEX_CALLS` limit. Budget five
+generations plus one for each competitor with usable page evidence. Use the
+local ChatGPT login for Codex. Provider dispatch remains separately controlled.
+If several offers are extracted, select one in the console before generating jobs.
+The private report retains the stage 9 quotes, source URLs and verified prices.
 At the competitor and report checkpoints, **Download handoff JSON** exports
 only the inputs for that step. The competitor handoff includes company aliases
 in `plan.offer.aliases` so alternate names for the client can be excluded.

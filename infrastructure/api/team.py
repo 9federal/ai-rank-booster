@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from .contracts import _canonical, require
-from .planning import checkpoint, planning_input
+
 
 _SKILLS = Path(__file__).resolve().parents[2] / "business_logic"
 
@@ -49,15 +49,6 @@ def ranked_competitors(callback, offer, answers, generate):
 def _instruction(folder):
     return (_SKILLS / folder / "SKILL.md").read_text(encoding="utf-8")
 
-
-# Interim schema instructions for as-yet unshipped callbacks. A team implementation
-# always takes precedence. No model result is accepted without the v1 checks.
-_QUESTIONS = """Produce JSON {"prompts":[...]} for the one supplied job. Write six distinct
-natural buyer questions in the supplied language. Each record contains exactly
-prompt_id (p1 through p6), offer_id and job_id copied from the job, type and text.
-Use each type once among discover, compare, constraints, cost, recommend, alternatives.
-Name the exact supplied city in each question if local. Exclude brands, product names,
-URLs and identifying prices, dates or feature combinations. No company-specific clues."""
 
 _REPORT = """Return a single GeoLab v1 report JSON object with exactly four keys.
 coverage: copy the supplied counts. metrics: one row per supplied brand, in order,
@@ -106,32 +97,14 @@ def report_input(plan, answers, competitors, pages):
 class Team:
     """Load independently delivered modules without changing the team's tree."""
 
-    def __init__(self, module):
+    def __init__(self, module, *, comparison=None, planning_skills=None):
         self.module = module
-
-    def plan(self, page, generate):
-        if callable(getattr(self.module, "plan", None)):
-            return self.module.plan(page, generate)
-        audit = {
-            "url": page["url"],
-            "page": page,
-            "config": {
-                "providers": ["chatgpt_search", "google_ai_overviews"],
-                "repeats": 1,
-            },
+        self.comparison = comparison
+        self.planning_skills = planning_skills if planning_skills is not None else {
+            "offers": _instruction("offer_identification"),
+            "jobs": _instruction("jtbd_analysis"),
+            "prompts": _instruction("prompt_generation"),
         }
-        raw = generate(_instruction("offer_identification"), planning_input(audit))
-        audit.update(checkpoint(audit, "offers", raw))
-        audit["extraction"]["offers"] = audit["extraction"]["offers"][:1]
-        jobs = generate(_instruction("jtbd_analysis"), planning_input(audit))
-        audit.update(checkpoint(audit, "jobs", jobs))
-        audit["jtbd"]["jobs"] = audit["jtbd"]["jobs"][:1]
-        skill = _SKILLS / "prompt_generation" / "SKILL.md"
-        prompts = generate(
-            skill.read_text(encoding="utf-8") if skill.is_file() else _QUESTIONS,
-            planning_input(audit),
-        )
-        return checkpoint(audit, "prompts", prompts)["plan"]
 
     def competitors(self, offer, answers, generate):
         return self.module.competitors(offer, answers, generate)
@@ -140,7 +113,14 @@ class Team:
         if callable(getattr(self.module, "report", None)):
             return self.module.report(plan, answers, competitors, pages, generate)
         data = report_input(plan, answers, competitors, pages)
-        report = generate(_REPORT, data)
+        task = _REPORT
+        if "comparison" in plan:
+            data["comparison"] = plan["comparison"]
+            del data["pages"]
+            task += ("\nVerified comparison data is supplied. Use only these facts for "
+                     "competitor details. Return an empty comparison array. The worker "
+                     "inserts the verified rows without rewriting them.")
+        report = generate(task, data)
         require(
             isinstance(report, dict) and bool(report.get("actions")), "missing_actions"
         )

@@ -19,6 +19,14 @@ class AnalysisTest(unittest.TestCase):
         self.addCleanup(check.stop)
         self.login = check.start()
 
+    def test_login_with_startup_warning_still_requires_unambiguous_chatgpt(self):
+        warning = b"WARNING: proceeding, even though we could not create PATH aliases\n"
+        self.login.return_value.stdout = warning + b"Logged in using ChatGPT\n"
+        codex._check_login("/cli", {}, "/")
+        self.login.return_value.stdout += b"Logged in using an API key\n"
+        with self.assertRaises(codex.AnalysisUnavailable):
+            codex._check_login("/cli", {}, "/")
+
     def test_api_login_or_ambiguous_cli_status_prevents_generation(self):
         with (
             patch.object(codex.shutil, "which", return_value="/cli"),

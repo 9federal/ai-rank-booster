@@ -100,6 +100,7 @@ Check the remaining budget as well. `business_enabled` indicates a callable
 | `GET A/handoff` | While `awaiting_competitors`, returns `audit_id`, `plan` and `answers` with aliases copied into `plan.offer` for linked plans. While `awaiting_report`, returns the stored plan and answers with `audit_id`, `competitors` and `pages`. Otherwise 409. |
 | `POST A/inputs/{offers,jobs,prompts}` | `{"run_id":"<audit_id>","data": ...}` for the next step only. |
 | `POST A/review-jobs` | While waiting for prompts, return to the saved jobs for manual revision. Available only before scheduling. |
+| `POST A/inputs/offer` | Select one `{"offer_id":"o2"}` while paused at `awaiting_offer`. The stored page is reused. |
 | `POST A/inputs/{plan,competitors,report}` | `{"data": ...}` for the currently awaited handoff. |
 | `POST A/answers/{attempt_id}` | For example `{"status":"ok","text":"Original response","sources":[]}`, `{"status":"error","error_code":"timeout"}` or Google-only `{"status":"no_overview"}`. |
 | `POST A/batches/{provider}/{repeat}/{operation}` | `estimate` with `{}`, then `submit` with the exact returned integer in `credits`. Explicit `collect` with `{}` reads a saved receipt. |

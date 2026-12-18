@@ -51,22 +51,23 @@ with `PORT=8767` and follow the printed demo URL.
 - [Time](infrastructure/api/sample.py) and [budget](infrastructure/api/sample_budget.py)
   use fictional pages, answers and analysis. Service labels identify simulated
   results. The percentages illustrate these examples only.
-- The [operator console](http://127.0.0.1:8766/) is in Russian and requires
-  a locally generated key. It supports manual observations, JSON export
-  and import, HTML reports and revocable links. See the [operator guide](infrastructure/README.md).
-  Keep `runs/` private.
-- Live website reads and model calls are off by default. Automated analysis
-  needs the team's [business module](infrastructure/README.md#connect-the-business-module)
-  with `plan`, `competitors` and `report`. The current examples run independently
-  of that module. Grok observations are manual. The optional
-  [Olostep adapters](infrastructure/ai_queries/) have simulated test coverage.
+- The [operator console](http://127.0.0.1:8766/) requires a private local key.
+  Use `GEOLAB_FETCH=1` for public HTTPS page reads. Model calls and provider
+  dispatch are off by default. See the [operator guide](infrastructure/README.md)
+  for setup. Keep `runs/` private.
+- The [integrated workflow](infrastructure/api/test_integrated.py) connects URL
+  intake, page extraction, offer selection, buyer jobs, question generation,
+  survey scheduling, answer storage, competitor extraction and evidence-backed
+  price comparison. The operator confirms external dispatch. Grok and Olostep
+  have separate limits. The [judge profile](infrastructure/deployment/cloud.md)
+  runs a fixed six-question pilot with its own budget.
 
 ## Verify the result
 
 After the pip setup, run the tests and validate a fresh example without credentials.
 
 ```sh
-.venv/bin/python -m unittest discover -s infrastructure -t . -q
+.venv/bin/python -m unittest discover -s . -q
 .venv/bin/python -m infrastructure.api.check_contract --example |
   .venv/bin/python -m infrastructure.api.check_contract --input -
 ```
