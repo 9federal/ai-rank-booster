@@ -1,7 +1,7 @@
 # Cloud analysis on the OpenRouter free tier
 
 The [worker adapter](./cloud_ai.py) performs internal analysis using
-[`recursive/flint-v1.1:free`](https://openrouter.ai/api/v1/models/recursive/flint-v1.1:free/endpoints).
+[`z-ai/glm-5.3:free`](https://openrouter.ai/api/v1/models/z-ai/glm-5.3:free/endpoints).
 It receives trusted stage instructions separately from the input JSON.
 It never runs a local command, calls tools, or answers buyer survey questions.
 
@@ -15,12 +15,11 @@ plugin settings, since [workspace policy](https://openrouter.ai/docs/guides/feat
 can override request settings. The adapter cannot verify those settings.
 Leave analysis disabled whenever the checks are uncertain.
 
-Submit only data approved for sharing with OpenRouter and Recursive.
-[Recursive](https://openrouter.ai/provider/recursive) may retain prompts.
+Submit only data approved for sharing with OpenRouter and Decart.
+[Decart](https://openrouter.ai/provider/decart) is restricted to zero data retention for this route.
 Its public endpoints currently exclude training on requests made with
 OpenRouter credentials. [Provider filtering](https://openrouter.ai/docs/guides/routing/provider-selection)
-restricts requests to Recursive with `data_collection=deny`. This filter
-does not establish EU data residency or zero retention.
+restricts requests to Decart with `data_collection=deny`. The separate `zdr` filter requires a [zero data retention endpoint](https://openrouter.ai/api/v1/endpoints/zdr). This does not establish EU data residency.
 
 | Worker environment | Value |
 |---|---|
@@ -47,21 +46,31 @@ OpenRouter currently [lists](https://openrouter.ai/docs/api_reference/limits)
 20 requests per minute and 50 per UTC day for an account with no purchased
 credits. Quota is shared. The worker's own analysis limit still applies.
 
-Each generation makes one [Chat Completions](https://openrouter.ai/docs/api_reference/overview)
-request with a fixed free model, zero price limits for input, output and the
+Each [Chat Completions](https://openrouter.ai/docs/api_reference/overview)
+request uses a fixed free model, zero price limits for input, output and the
 request itself, and no fallback providers. The adapter requests
-[JSON mode](https://openrouter.ai/docs/api_reference/parameters) and limits
-output to 16,384 tokens. Temperature zero and a fixed seed reduce variation.
+[JSON mode](https://openrouter.ai/docs/api_reference/parameters) with strict
+schemas for jobs, six prompts for a single job, competitor mentions and the
+report. Each mention must reference a supplied answer ID and include a source
+index or `null`. The output limit is 4,096 tokens for planning or 8,192 for
+answer analysis. Temperature zero and a fixed seed reduce variation.
 Outputs can still vary. It accepts a single complete JSON object from the
 requested model only when the response reports zero cost. Stage validators
 still check the object's fields and supporting evidence.
 
 The request body is capped at 160,000 bytes. Quota checks use an 8-second
-timeout and 64,000-byte response limit. Generation uses a 90-second timeout,
+timeout and 64,000-byte response limit. Generation uses a 240-second timeout,
 a 512,000-byte response limit and a 256,000-byte limit for the answer itself.
 Unavailable quota, network errors, refusals, malformed output and unexpected
-costs raise `AnalysisUnavailable`. There are no automatic retries or redirects.
-A timed-out POST may have consumed quota. Review the provider activity before
+costs raise `AnalysisUnavailable`. The adapter never follows redirects.
+
+Only an explicit HTTP 429 on a generation POST permits a single retry of the
+same request. The worker waits at least 15 seconds, honors a numeric
+`Retry-After` up to 30 seconds and waits 30 seconds if the header is absent.
+A longer or unrecognized delay stops the run. The worker checks free quota,
+expiry and the emergency stop again before resending. A second 429, a failed
+quota GET or a timeout stops the run. A timed-out POST may have consumed
+quota. Review the provider activity before
 resuming. A cost check after generation can detect a discrepancy but cannot
 reverse a charge.
 

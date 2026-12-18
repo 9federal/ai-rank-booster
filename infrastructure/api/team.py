@@ -102,8 +102,14 @@ class Team:
         self.comparison = comparison
         self.planning_skills = planning_skills if planning_skills is not None else {
             "offers": _instruction("offer_identification"),
-            "jobs": _instruction("jtbd_analysis"),
-            "prompts": _instruction("prompt_generation"),
+            "jobs": _instruction("jtbd_analysis") + (
+                "\nReturn only the strongest supported job for the selected offer. "
+                "Copy its exact offer_id. Only use populated field names as source_refs."
+            ),
+            "prompts": _instruction("prompt_generation") + (
+                "\nEach question starts a new chat. Avoid references such as 'this "
+                "product' or 'this company'. Ask for named alternatives in the market."
+            ),
         }
 
     def competitors(self, offer, answers, generate):
