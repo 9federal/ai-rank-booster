@@ -96,6 +96,24 @@ class CloudCompetitorTest(unittest.TestCase):
         self.assertEqual(rivals["Bright Labs"]["answer_ids"], ["a1", "a2"])
         self.assertEqual(rivals["Bright Labs"]["url"], "https://brightlabs.example/")
 
+    def test_exact_brand_inside_longer_labels_survives_without_granting_a_url(self):
+        self.answers = [
+            answer("a1", "My top pick is Meridian Atrium."),
+            answer("a2", "Meridian Hall is also available."),
+            answer(
+                "a3", "See www.Meridian.example and https://other.example/Meridian."
+            ),
+        ]
+        result = self.repaired(
+            [
+                mention("Meridian", label="Meridian Atrium"),
+                mention("Meridian", "a2", label="Meridian Hall"),
+                mention("Meridian", "a3"),
+            ]
+        )
+        self.assertEqual(result["Meridian"]["answer_ids"], ["a1", "a2"])
+        self.assertIsNone(result["Meridian"]["url"])
+
     def test_bad_index_or_unrelated_host_never_becomes_a_fetch_target(self):
         for index in (-1, 10, True, "1", 2):
             with self.subTest(index=index):

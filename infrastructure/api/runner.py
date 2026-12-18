@@ -27,6 +27,7 @@ from infrastructure.integrations.codex import AnalysisUnavailable
 
 from . import planning, sample
 from .contracts import handoff
+from .prompt_guard import validate_live_prompts
 
 LOG = logging.getLogger(__name__)
 DEFAULT_CONFIG = {"providers": list(PROVIDERS), "repeats": 2}
@@ -225,6 +226,8 @@ class Audit:
             result = self.generate(task, planning.planning_input(self.data))
             try:
                 fields = planning.checkpoint(self.data, step, result)
+                if self.services.cloud and step == "prompts":
+                    validate_live_prompts(self.data, result)
                 if self.services.cloud and step == "jobs":
                     fields["jtbd"]["jobs"] = fields["jtbd"]["jobs"][:max(1, depth - 1)]
             except ValueError as exc:

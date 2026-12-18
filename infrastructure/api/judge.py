@@ -380,6 +380,12 @@ def create_judge_app(judges, origin, secret):
             choice = select_offer(row, data.get("offer_id"))
         except ValueError:
             abort(422)
+        # Retain alternative names privately for the last check before dispatch.
+        choice["sibling_offers"] = [
+            {"name": o["name"], "category": o["category"]}
+            for o in row["extraction"]["offers"]
+            if o["offer_id"] != choice["selected_offer"]
+        ]
         try:
             judges.choose(visitor(), uid, choice)
         except Rejected as exc:

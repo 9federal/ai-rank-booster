@@ -332,3 +332,45 @@ class CloudReportTest(unittest.TestCase):
         )
         self.assertEqual(assemble(data, self.raw)["metrics"][0]["mentioned"], 0)
         self.assertEqual(schema(data)["properties"]["comparison"]["properties"], {})
+
+
+class LargerReportTests(unittest.TestCase):
+    def test_later_groups_can_supply_client_edits_without_borrowing_page_facts(self):
+        from .team import generate_in_batches
+
+        payload = {
+            "answers": [{"id": "a1"}, {"id": "a2"}],
+            "competitors": [{"id": "c1", "answer_ids": ["a1"]}],
+            "coverage": {"ok": 2},
+            "pages": {"c1": "Free"},
+        }
+        original = deepcopy(payload)
+        edit = {
+            "action": "Check the deadline and list it near the booking button.",
+            "evidence": [
+                {
+                    "answer_id": "a2",
+                    "quote": "Studio has no deadline.",
+                    "fact_index": None,
+                }
+            ],
+        }
+        wrong_group = deepcopy(edit)
+        wrong_group["evidence"][0]["answer_id"] = "a1"
+        wrong_fact = deepcopy(edit)
+        wrong_fact["evidence"][0]["fact_index"] = 0
+
+        def generate(task, group):
+            aid = group["answers"][0]["id"]
+            self.assertEqual(bool(group["pages"]), aid == "a1")
+            return {
+                "classifications": {aid: {"first": None, "also_recommended": []}},
+                "comparison": {"c1": []} if aid == "a1" else {},
+                "actions": [] if aid == "a1" else [wrong_group, wrong_fact, edit],
+            }
+
+        result = generate_in_batches("Review", payload, generate, 1)
+        self.assertEqual(payload, original)
+        self.assertEqual(result["actions"], [edit])
+        self.assertEqual(result["comparison"], {"c1": []})
+        self.assertEqual(set(result["classifications"]), {"a1", "a2"})
